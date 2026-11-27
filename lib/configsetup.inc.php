@@ -503,6 +503,17 @@ return [
             'range_step' => 250,
             'unit' => 'milliseconds',
         ],
+        'picture_capture_offset' => [
+            'view' => 'advanced',
+            'type' => 'range',
+            'placeholder' => $defaultConfig['picture']['capture_offset'],
+            'name' => 'picture[capture_offset]',
+            'value' => $config['picture']['capture_offset'],
+            'range_min' => 0,
+            'range_max' => 5000,
+            'range_step' => 100,
+            'unit' => 'milliseconds',
+        ],
         'picture_flip' => [
             'view' => 'advanced',
             'type' => 'select',

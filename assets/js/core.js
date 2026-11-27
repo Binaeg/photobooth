@@ -534,8 +534,25 @@ const photoBooth = (function () {
             photoboothTools.getRequest(getUrl);
         }
 
-        await api.countdown.start(countdownTime);
-        await api.cheese.start();
+        // Countdown + cheese run as one sequence. If a capture offset is set, the capture is
+        // triggered that many ms before the sequence ends to compensate camera latency.
+        const countdownSequence = (async () => {
+            await api.countdown.start(countdownTime);
+            await api.cheese.start();
+        })();
+        api.countdownSequence = countdownSequence;
+
+        const captureOffset =
+            api.photoStyle === PhotoStyle.VIDEO ? 0 : parseInt(config.picture.capture_offset, 10) || 0;
+        if (captureOffset > 0) {
+            // countdown resolves one interval after "1" is shown, i.e. (countdownTime + 1) seconds
+            const sequenceDuration = (countdownTime + 1) * 1000 + (parseInt(config.picture.cheese_time, 10) || 0);
+            const triggerDelay = Math.max(sequenceDuration - captureOffset, 0);
+            photoboothTools.console.logDev('Capture will be triggered ' + captureOffset + 'ms early.');
+            await Promise.race([countdownSequence, new Promise((resolve) => setTimeout(resolve, triggerDelay))]);
+        } else {
+            await countdownSequence;
+        }
 
         if (config.preview.camTakesPic && !photoboothPreview.stream && !config.dev.demo_images) {
             api.errorPic({
@@ -603,6 +620,10 @@ const photoBooth = (function () {
                 timeout: 25000
             })
             .done(async (result) => {
+                // capture may have been triggered early: let countdown/cheese finish first
+                if (api.countdownSequence) {
+                    await api.countdownSequence;
+                }
                 api.cheese.destroy();
                 if (config.ui.shutter_animation) {
                     await api.shutter.start();
@@ -755,6 +776,9 @@ const photoBooth = (function () {
                 try {
                     endTime = new Date().getTime();
                     totalTime = endTime - startTime;
+                    if (api.countdownSequence) {
+                        await api.countdownSequence;
+                    }
                     api.cheese.destroy();
                     if (result === null || result === undefined || typeof result === 'string') {
                         result = { error: result || 'Unexpected error: result is null or undefined' };

@@ -7,6 +7,7 @@ use Photobooth\Service\ApplicationService;
 use Photobooth\Service\LanguageService;
 use Photobooth\Utility\PathUtility;
 use Photobooth\Service\LoggerService;
+use Photobooth\UsbImporter;
 
 // Login / Authentication check
 if (!(
@@ -97,6 +98,30 @@ if (isset($_POST['submit'])) {
         <div class="w-full max-w-xl my-12 border-b border-solid border-white border-opacity-20">
         </div>
 
+        <div class="w-full max-w-xl rounded-lg p-8 bg-white flex flex-col shadow-xl">
+            <div class="w-full flex flex-col items-center justify-center text-2xl font-bold text-brand-1 mb-2">
+                <?= $languageService->translate('usb_import_title') ?>
+            </div>
+            <p class="mb-4 text-sm text-gray-600"><?= $languageService->translate('usb_import_info') ?></p>
+
+            <label class="<?= $labelClass ?>" for="usb_folder"><?= $languageService->translate('usb_import_target') ?></label>
+            <select class="<?= $inputClass ?>" id="usb_folder">
+                <?php foreach (UsbImporter::allowedFolders as $usbFolder): ?>
+                    <option value="<?= $usbFolder ?>"><?= str_replace('private/', '', $usbFolder) ?></option>
+                <?php endforeach; ?>
+            </select>
+
+            <div id="usb_result" class="my-2 text-sm"></div>
+
+            <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+                <button type="button" id="usb_scan" class="<?= $btnClass ?>"><?= $languageService->translate('usb_import_scan') ?></button>
+                <button type="button" id="usb_import" class="<?= $btnClass ?>"><?= $languageService->translate('usb_import_start') ?></button>
+            </div>
+        </div>
+
+        <div class="w-full max-w-xl my-12 border-b border-solid border-white border-opacity-20">
+        </div>
+
         <div class="w-full max-w-xl rounded-lg py-8 bg-white flex flex-col shadow-xl relative">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4 px-4 ">
             <?php
@@ -113,6 +138,82 @@ if (isset($_SESSION['auth']) && $_SESSION['auth'] === true) {
 <?php
 
 include PathUtility::getAbsolutePath('admin/components/footer.scripts.php');
+
+$usbTranslations = [];
+foreach ([
+    'usb_import_scanning', 'usb_import_importing', 'usb_import_found', 'usb_import_success', 'usb_import_nothing_new',
+    'usb_import_skipped', 'usb_import_failed_files', 'usb_import_unsupported', 'usb_import_no_drive', 'usb_import_no_images',
+    'usb_import_mount_failed', 'usb_import_lsblk_failed', 'usb_import_folder_invalid', 'usb_import_copy_failed',
+    'usb_import_not_allowed', 'usb_import_no_folder', 'usb_import_busy', 'upload_unable_to_write_folder', 'upload_error',
+] as $key) {
+    $usbTranslations[$key] = $languageService->translate($key);
+}
+?>
+<script>
+(function () {
+    const t = <?= json_encode($usbTranslations) ?>;
+    const url = <?= json_encode(PathUtility::getPublicPath('api/usbImport.php')) ?>;
+    const result = document.getElementById('usb_result');
+    const buttons = [document.getElementById('usb_scan'), document.getElementById('usb_import')];
+    const tr = (key) => t[key] || key;
+    const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+    function box(type, html) {
+        const cls = type === 'error'
+            ? 'bg-red-300 text-red-800 border-red-800'
+            : type === 'success' ? 'bg-green-200 text-green-800 border-green-800' : 'bg-gray-100 text-gray-800 border-gray-400';
+        result.innerHTML = '<div class="p-2 rounded-sm border-2 ' + cls + '">' + html + '</div>';
+    }
+
+    function driveList(drives) {
+        return (drives || []).map((d) => '<div><b>' + esc(d.label) + '</b> (' + esc(d.device) + '): '
+            + (d.folder ? esc(d.folder) + ' – ' + d.count + ' ' + tr('usb_import_found') : esc(tr('usb_import_no_folder'))) + '</div>').join('');
+    }
+
+    async function run(action) {
+        buttons.forEach((b) => (b.disabled = true));
+        box('info', tr(action === 'scan' ? 'usb_import_scanning' : 'usb_import_importing'));
+        try {
+            const body = new FormData();
+            body.append('action', action);
+            body.append('folder', document.getElementById('usb_folder').value);
+            const res = await fetch(url, { method: 'POST', body: body, credentials: 'same-origin' });
+            const data = await res.json();
+
+            if (!data.success && !(data.imported && data.imported.length)) {
+                box('error', esc(tr(data.message)) + driveList(data.drives));
+                openToast(tr(data.message), 'isError', 5000);
+                return;
+            }
+
+            if (action === 'scan') {
+                box('info', driveList(data.drives));
+                return;
+            }
+
+            let html = '<div><b>' + esc(tr(data.message)) + '</b> (' + data.imported.length + ')</div>';
+            if (data.skipped.length) {
+                html += '<div>' + esc(tr('usb_import_skipped')) + ' ' + data.skipped.length + '</div>';
+            }
+            const failed = Object.keys(data.failed || {});
+            if (failed.length) {
+                html += '<div>' + esc(tr('usb_import_failed_files')) + ' ' + failed.map(esc).join(', ') + '</div>';
+            }
+            box(failed.length ? 'error' : 'success', html);
+            openToast(tr(data.message));
+        } catch (e) {
+            console.error(e);
+            box('error', esc(tr('upload_error')));
+        } finally {
+            buttons.forEach((b) => (b.disabled = false));
+        }
+    }
+
+    document.getElementById('usb_scan').addEventListener('click', () => run('scan'));
+    document.getElementById('usb_import').addEventListener('click', () => run('import'));
+})();
+</script>
+<?php
 
 if ($success) {
     echo '<script>setTimeout(function(){openToast("' . $languageService->translate('upload_success') . '")},500);</script>';
