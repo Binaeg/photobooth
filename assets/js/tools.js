@@ -406,7 +406,7 @@ const photoboothTools = (function () {
                 if (parsed && parsed.status) {
                     return parsed;
                 }
-            } catch (ignored) {
+            } catch {
                 // Continue with relaxed extraction below.
             }
 
@@ -421,7 +421,7 @@ const photoboothTools = (function () {
                     if (candidate && candidate.status) {
                         return candidate;
                     }
-                } catch (ignored) {
+                } catch {
                     // Try next candidate.
                 }
             }

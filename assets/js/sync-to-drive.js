@@ -53,9 +53,13 @@ class SyncToDrive {
             execSync('command -v rsync', { stdio: 'ignore' });
         } catch (err) {
             log('test' + err.message);
-    	    if (err.stdout) log('STDOUT: ' + err.stdout.toString());
-    	    if (err.stderr) log('STDERR: ' + err.stderr.toString());
-	    error('Error: rsync is not installed. Please install it and try again.');
+            if (err.stdout) {
+                log('STDOUT: ' + err.stdout.toString());
+            }
+            if (err.stderr) {
+                log('STDERR: ' + err.stderr.toString());
+            }
+            error('Error: rsync is not installed. Please install it and try again.');
         }
     }
 
@@ -135,7 +139,6 @@ class SyncToDrive {
 	log(`Executing dry-run command: ${command} --dry-run`);
         try {
             execSync(command + ' --dry-run', { stdio: 'ignore' });
-            // eslint-disable-next-line no-unused-vars
         } catch (err) {
             log('Rsync dry-run failed: ' + err.message);
 	    throw new Error('Error: Rsync validation failed. Check permissions and paths.');
