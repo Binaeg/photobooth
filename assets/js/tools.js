@@ -420,6 +420,14 @@ const photoboothTools = (function () {
                 return;
             }
 
+            if (data.status == 'paper_empty') {
+                // Roll empty: job was not sent. Show the message once, then carry on as usual.
+                api.console.log('Print not sent: paper roll empty.');
+                api.overlay.showWarning(data.message);
+                api.resetPrintErrorMessage(cb, config.print.time);
+                return;
+            }
+
             if (data.status == 'error') {
                 if (data.error) {
                     api.console.log('ERROR: An error occurred: ', data.error);

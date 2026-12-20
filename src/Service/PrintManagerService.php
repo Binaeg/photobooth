@@ -4,6 +4,7 @@ namespace Photobooth\Service;
 
 use Photobooth\Enum\FolderEnum;
 use Photobooth\Environment;
+use Photobooth\Utility\PathUtility;
 
 class PrintManagerService
 {
@@ -157,6 +158,51 @@ class PrintManagerService
         exec('lpstat -o 2>/dev/null', $output, $returnValue);
 
         return count($output);
+    }
+
+    /**
+     * Exit code of scripts/paperemptyrestore/check_print_allowed.sh for "paper roll empty".
+     */
+    public const PAPER_EMPTY_EXIT_CODE = 10;
+
+    /**
+     * Check the printer's media level right before a job is sent to CUPS.
+     *
+     * Runs scripts/paperemptyrestore/check_print_allowed.sh, which reads the
+     * CUPS marker attributes via IPP (no direct USB access).
+     *
+     * @param string $printCommand The configured print command, used to find the queue name (lp -d / lpr -P).
+     *
+     * @return string|null The message for the guest if the roll is empty, null if printing may go ahead.
+     *                     Unknown media levels and any failure of the check return null: when in doubt, print.
+     */
+    public function getPaperEmptyMessage(string $printCommand): ?string
+    {
+        if (!Environment::isLinux()) {
+            return null;
+        }
+
+        $script = PathUtility::getAbsolutePath('scripts/paperemptyrestore/check_print_allowed.sh');
+        if (!is_file($script)) {
+            return null;
+        }
+
+        $cmd = 'bash ' . escapeshellarg($script);
+        if (preg_match('/(?:^|\s)-[dP]\s*([^\s\'"]+)/', $printCommand, $matches)) {
+            $cmd .= ' ' . escapeshellarg($matches[1]);
+        }
+
+        $output = [];
+        $returnValue = 0;
+        exec($cmd . ' 2>/dev/null', $output, $returnValue);
+
+        if ($returnValue !== self::PAPER_EMPTY_EXIT_CODE) {
+            return null;
+        }
+
+        $message = trim(implode(' ', $output));
+
+        return $message !== '' ? $message : 'Das Papier ist leer, bitte Rolle wechseln. Die Fotobox kann weiter genutzt werden.';
     }
 
     /**

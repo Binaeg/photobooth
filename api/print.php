@@ -233,6 +233,18 @@ if ($config['print']['max_multi'] > 1) {
         $vars['printFile']
     );
 }
+// Last check right before the job goes to CUPS: is the paper roll empty?
+// Only an explicit "0 prints remaining" blocks; an unknown level prints as usual.
+$paperEmptyMessage = $printManager->getPaperEmptyMessage($cmd);
+if ($paperEmptyMessage !== null) {
+    $logger->warning('Print not sent, paper roll empty: ' . $vars['fileName']);
+    sendJsonResponse([
+        'status' => 'paper_empty',
+        'message' => $paperEmptyMessage,
+        'count' => $linecount,
+    ], $logger);
+}
+
 $logger->info($cmd);
 $cmd .= ' 2>&1'; //Redirect stderr to stdout, otherwise error messages get lost.
 
