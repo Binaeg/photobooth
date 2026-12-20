@@ -499,7 +499,7 @@ function self_update() {
     curr_date="$(date +%Y%m%d%H%M%S)"
 
     local script_name="install-photobooth.sh"
-    local script_remote_url="https://raw.githubusercontent.com/PhotoboothProject/photobooth/refs/heads/dev/$script_name"
+    local script_remote_url="https://raw.githubusercontent.com/Binaeg/photobooth/refs/heads/dev/$script_name"
     local script_temp_file="/tmp/$script_name"
     local script_backup_file="/tmp/${script_name}.bak_${curr_date}"
     local script_abs_path
