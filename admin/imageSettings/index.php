@@ -413,7 +413,9 @@ $availableFontsJson = htmlspecialchars(json_encode($availableFonts, JSON_UNESCAP
                             </label>
                             <span id="picture_picker_upload_status" class="text-sm text-slate-500"></span>
                         </div>
-                        <div id="picture_picker_grid" class="p-4 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-3"></div>
+                        <div class="flex-1 min-h-0 overflow-y-auto p-4" style="min-height: 0; overflow-y: auto;">
+                            <div id="picture_picker_grid" class="grid grid-cols-3 sm:grid-cols-4 gap-3"></div>
+                        </div>
                         <div id="picture_picker_empty" class="hidden p-4 text-sm text-slate-500 text-center">Noch keine Bilder vorhanden. Lade eins hoch oder stecke einen USB-Stick mit Ordner &quot;Hintergruende&quot; ein.</div>
                     </div>
                 </div>

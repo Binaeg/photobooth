@@ -1031,13 +1031,30 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.title = image.name;
-            button.className = 'group relative aspect-square rounded border border-slate-300 overflow-hidden bg-slate-100 hover:border-brand-1 focus:outline-none focus:ring-2 focus:ring-brand-1';
+            button.className = 'flex flex-col rounded border border-slate-300 overflow-hidden bg-white hover:border-brand-1 focus:outline-none focus:ring-2 focus:ring-brand-1';
+
+            // Fixed thumbnail height: relying on aspect-ratio alone let the browser squeeze the
+            // tiles to zero height inside the height-limited dialog, so they overlapped.
+            const thumb = document.createElement('div');
+            thumb.style.height = '7rem';
+            thumb.style.flexShrink = '0';
+            // checkerboard so transparent PNGs are recognizable
+            thumb.style.background = 'repeating-conic-gradient(#e2e8f0 0% 25%, #ffffff 0% 50%) 50% / 16px 16px';
 
             const img = document.createElement('img');
             img.src = image.url;
             img.alt = image.name;
-            img.className = 'w-full h-full object-cover';
-            button.appendChild(img);
+            img.loading = 'lazy';
+            img.style.width = '100%';
+            img.style.height = '100%';
+            img.style.objectFit = 'contain';
+            thumb.appendChild(img);
+            button.appendChild(thumb);
+
+            const caption = document.createElement('span');
+            caption.className = 'px-1 py-0.5 text-xs text-slate-600 truncate text-left';
+            caption.textContent = image.name;
+            button.appendChild(caption);
 
             button.addEventListener('click', function () {
                 insertPicture(image.url);
