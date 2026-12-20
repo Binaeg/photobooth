@@ -848,7 +848,7 @@ return [
             'value' => 'layout-generator',
         ],
         'image_settings' => [
-            'view' => 'expert',
+            'view' => 'basic',
             'type' => 'button',
             'placeholder' => 'image_settings',
             'name' => 'IMAGESETTINGS',

@@ -214,6 +214,7 @@
   "gallery:pswp_tapAction": "Aktion beim Tippen auf den Galerieansicht-Inhalt (ohne Schaltfläche)",
   "gallery:pswp_zoomEl": "PhotoSwipe Zoom-Schaltfläche anzeigen",
   "gallery_no_image": "Die Galerie ist noch leer. Mache doch ein paar Bilder!",
+  "image_settings": "Layout-Editor (Bild & Collage)",
   "general": "Allgemein",
   "general:adminpanel_experimental_settings": "Experimentelle Optionen anzeigen",
   "general:adminpanel_view": "Admin-Optionen",
