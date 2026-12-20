@@ -227,6 +227,180 @@ try {
             }
         }
 
+        $singleLayoutConfigPath = PathUtility::getAbsolutePath('private/image-settings-single.json');
+        if (!$vars['isCollage'] && !$vars['isChroma'] && file_exists($singleLayoutConfigPath)) {
+            $singleLayoutRaw = file_get_contents($singleLayoutConfigPath);
+            $singleLayout = is_string($singleLayoutRaw) ? json_decode($singleLayoutRaw, true) : null;
+
+            if (
+                is_array($singleLayout)
+                && isset($singleLayout['schemaVersion'])
+                && (int) $singleLayout['schemaVersion'] >= 3
+                && isset($singleLayout['mode'])
+                && $singleLayout['mode'] === 'single'
+            ) {
+                $layoutWidth = isset($singleLayout['width']) ? (int) $singleLayout['width'] : imagesx($imageResource);
+                $layoutHeight = isset($singleLayout['height']) ? (int) $singleLayout['height'] : imagesy($imageResource);
+                $layoutWidth = max(1, $layoutWidth);
+                $layoutHeight = max(1, $layoutHeight);
+
+                $templateCanvas = imagecreatetruecolor($layoutWidth, $layoutHeight);
+                if (!$templateCanvas instanceof \GdImage) {
+                    throw new \Exception('Failed to create single-shot template canvas.');
+                }
+
+                $backgroundConfig = isset($singleLayout['background']) && is_array($singleLayout['background'])
+                    ? $singleLayout['background']
+                    : [];
+                $backgroundColor = isset($backgroundConfig['color']) && is_string($backgroundConfig['color'])
+                    ? $backgroundConfig['color']
+                    : '#FFFFFF';
+                [$bgR, $bgG, $bgB] = $imageHandler->getColorComponents($backgroundColor);
+                $bgColor = imagecolorallocate($templateCanvas, (int) $bgR, (int) $bgG, (int) $bgB);
+                imagefill($templateCanvas, 0, 0, (int) $bgColor);
+
+                $backgroundImagePath = isset($backgroundConfig['image']) && is_string($backgroundConfig['image'])
+                    ? $backgroundConfig['image']
+                    : '';
+                $backgroundFitMode = isset($backgroundConfig['fitMode']) && is_string($backgroundConfig['fitMode'])
+                    ? $backgroundConfig['fitMode']
+                    : 'cover';
+
+                if ($backgroundImagePath !== '') {
+                    $bgResource = $imageHandler->createFromImage($backgroundImagePath);
+                    if ($bgResource instanceof \GdImage) {
+                        if ($backgroundFitMode === 'contain') {
+                            $bgResource = $imageHandler->resizeImage($bgResource, $layoutWidth, $layoutHeight);
+                            if ($bgResource instanceof \GdImage) {
+                                $bgW = imagesx($bgResource);
+                                $bgH = imagesy($bgResource);
+                                $bgX = (int) floor(($layoutWidth - $bgW) / 2);
+                                $bgY = (int) floor(($layoutHeight - $bgH) / 2);
+                                imagecopy($templateCanvas, $bgResource, $bgX, $bgY, 0, 0, $bgW, $bgH);
+                            }
+                        } elseif ($backgroundFitMode === 'stretch') {
+                            imagecopyresampled(
+                                $templateCanvas,
+                                $bgResource,
+                                0,
+                                0,
+                                0,
+                                0,
+                                $layoutWidth,
+                                $layoutHeight,
+                                imagesx($bgResource),
+                                imagesy($bgResource)
+                            );
+                        } else {
+                            $bgResource = $imageHandler->resizeCropImage($bgResource, $layoutWidth, $layoutHeight);
+                            if ($bgResource instanceof \GdImage) {
+                                imagecopy($templateCanvas, $bgResource, 0, 0, 0, 0, $layoutWidth, $layoutHeight);
+                            }
+                        }
+                    }
+                }
+
+                $objects = isset($singleLayout['objects']) && is_array($singleLayout['objects'])
+                    ? $singleLayout['objects']
+                    : [];
+                usort($objects, static function (array $left, array $right): int {
+                    $leftZ = isset($left['zIndex']) ? (int) $left['zIndex'] : 0;
+                    $rightZ = isset($right['zIndex']) ? (int) $right['zIndex'] : 0;
+                    return $leftZ <=> $rightZ;
+                });
+
+                // Draw placeholder, pictures and text in a single pass ordered by the editor's
+                // zIndex, so overlapping objects composite in the order the user arranged them.
+                foreach ($objects as $object) {
+                    if (!is_array($object) || !isset($object['type'])) {
+                        continue;
+                    }
+
+                    if ($object['type'] === 'placeholder') {
+                        $slotW = max(1, isset($object['width']) ? (int) $object['width'] : imagesx($imageResource));
+                        $slotH = max(1, isset($object['height']) ? (int) $object['height'] : imagesy($imageResource));
+                        $slotX = isset($object['x']) ? (float) $object['x'] : 0.0;
+                        $slotY = isset($object['y']) ? (float) $object['y'] : 0.0;
+                        // The editor's fabric.js group uses originX/originY 'left'/'top', which
+                        // means the saved x/y is the position of the top-left corner AFTER
+                        // rotation is applied (fabric rotates around the object's center, then
+                        // reports where that corner ended up) - not the unrotated corner.
+                        $slotAngleDeg = isset($object['rotation']) ? (float) $object['rotation'] : 0.0;
+                        // Editor rotation angles are clockwise, while GD's imagerotate() rotates
+                        // counter-clockwise for positive degrees, so the sign must be flipped here.
+                        $slotRotation = (int) round(-$slotAngleDeg);
+
+                        $slotImage = $imageHandler->resizeCropImage($imageResource, $slotW, $slotH);
+                        if ($slotImage instanceof \GdImage && $slotRotation !== 0) {
+                            $slotImage = $imageHandler->rotateResizeImage(
+                                image: $slotImage,
+                                degrees: $slotRotation,
+                                useTransparentBackground: true,
+                                growCanvas: true
+                            );
+                            if ($slotImage instanceof \GdImage && abs($slotRotation) !== 90) {
+                                // imagerotate() rotates around the image's center, growing the
+                                // bounding box symmetrically. Find where to paste that grown box so
+                                // the corner point fabric tracked (the rotated top-left corner of
+                                // the original, unrotated box) still lands at (slotX, slotY).
+                                $rotatedW = imagesx($slotImage);
+                                $rotatedH = imagesy($slotImage);
+                                $angleRad = deg2rad($slotAngleDeg);
+                                $cosA = cos($angleRad);
+                                $sinA = sin($angleRad);
+                                // Offset of the unrotated top-left corner from center, rotated by the editor's angle.
+                                $cornerOffsetX = (-$slotW / 2) * $cosA + ($slotH / 2) * $sinA;
+                                $cornerOffsetY = (-$slotW / 2) * $sinA - ($slotH / 2) * $cosA;
+                                $slotX -= $rotatedW / 2 + $cornerOffsetX;
+                                $slotY -= $rotatedH / 2 + $cornerOffsetY;
+                            }
+                        }
+
+                        $slotX = (int) round($slotX);
+                        $slotY = (int) round($slotY);
+
+                        if ($slotImage instanceof \GdImage) {
+                            $copyW = imagesx($slotImage);
+                            $copyH = imagesy($slotImage);
+                            imagecopy($templateCanvas, $slotImage, $slotX, $slotY, 0, 0, $copyW, $copyH);
+                        }
+                    }
+
+                    if ($object['type'] === 'picture') {
+                        $templateCanvas = $imageHandler->applyImageLayers($templateCanvas, [[
+                            'path' => isset($object['path']) ? (string) $object['path'] : '',
+                            'x' => isset($object['x']) ? (int) $object['x'] : 0,
+                            'y' => isset($object['y']) ? (int) $object['y'] : 0,
+                            'width' => isset($object['width']) ? (int) $object['width'] : 1,
+                            'height' => isset($object['height']) ? (int) $object['height'] : 1,
+                            'rotation' => isset($object['rotation']) ? (int) $object['rotation'] : 0,
+                            'transparentColor' => isset($object['transparentColor']) && is_string($object['transparentColor']) ? $object['transparentColor'] : '',
+                            'transparentTolerance' => isset($object['transparentTolerance']) ? (float) $object['transparentTolerance'] : 10.0,
+                        ]]);
+                    }
+
+                    if ($object['type'] === 'text') {
+                        $templateCanvas = $imageHandler->applyTextLayers($templateCanvas, [[
+                            'text' => isset($object['text']) ? (string) $object['text'] : '',
+                            'x' => isset($object['x']) ? (int) $object['x'] : 0,
+                            'y' => isset($object['y']) ? (int) $object['y'] : 0,
+                            'width' => isset($object['width']) ? (int) $object['width'] : 0,
+                            'height' => isset($object['height']) ? (int) $object['height'] : 0,
+                            'rotation' => isset($object['rotation']) ? (int) $object['rotation'] : 0,
+                            'fontPath' => !empty($object['fontPath']) ? (string) $object['fontPath'] : $config['textonpicture']['font'],
+                            'fontSize' => isset($object['fontSize']) ? (int) $object['fontSize'] : (int) $config['textonpicture']['font_size'],
+                            'fontColor' => isset($object['color']) ? (string) $object['color'] : $config['textonpicture']['font_color'],
+                            'textAlign' => isset($object['textAlign']) ? (string) $object['textAlign'] : 'left',
+                            'verticalAlign' => isset($object['verticalAlign']) ? (string) $object['verticalAlign'] : 'top',
+                        ]]);
+                    }
+                }
+
+                $imageResource = $templateCanvas;
+                $imageHandler->imageModified = true;
+            }
+        }
+
         // image scale, create thumbnail
         $thumb_size = intval(substr($config['picture']['thumb_size'], 0, -2));
         $thumbResource = $imageHandler->resizeImage($imageResource, $thumb_size);

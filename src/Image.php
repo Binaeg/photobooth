@@ -436,7 +436,7 @@ class Image
     /**
      * Rotate and resize an image.
      */
-    public function rotateResizeImage(GdImage $image, int $degrees, string $bgColor = '#ffffff', bool $useTransparentBackground = false): GdImage|false
+    public function rotateResizeImage(GdImage $image, int $degrees, string $bgColor = '#ffffff', bool $useTransparentBackground = false, bool $growCanvas = false): GdImage|false
     {
         if ($degrees % 360 === 0) {
             // No rotation needed for 0, 360, -360, etc.
@@ -458,50 +458,60 @@ class Image
                 $old_width = imagesx($image);
                 $old_height = imagesy($image);
 
-                // Create a new true color image
-                $new = imagecreatetruecolor($old_width, $old_height);
-                if (!$new) {
-                    throw new \Exception('Failed to create new image canvas.');
-                }
                 if ($useTransparentBackground) {
-                    // Enable transparency
-                    imagesavealpha($new, true);
-                    imagealphablending($new, false);
-
-                    // Allocate a fully transparent background
-                    $background = imagecolorallocatealpha($new, 0, 0, 0, 127);
+                    $background = imagecolorallocatealpha($image, 0, 0, 0, 127);
                 } else {
                     $colorComponents = self::getColorComponents($bgColor);
                     [$bg_r, $bg_g, $bg_b, $bg_a] = $colorComponents;
                     // color background as defined
-                    $background = imagecolorallocatealpha($new, $bg_r, $bg_g, $bg_b, $bg_a);
-                }
-                if (!imagefill($new, 0, 0, (int)$background)) {
-                    throw new \Exception('Cannot fill image.');
+                    $background = imagecolorallocatealpha($image, $bg_r, $bg_g, $bg_b, $bg_a);
                 }
 
                 // rotate the image
-                $image = imagerotate($image, $degrees, (int)$background);
-                if (!$image) {
+                $rotated = imagerotate($image, $degrees, (int)$background);
+                if (!$rotated) {
                     throw new \Exception('Cannot rotate image.');
                 }
 
-                // make sure width and/or height fits into old dimensions
-                $image = self::resizeImage($image, intval($old_width), intval($old_height));
-                if (!$image instanceof \GdImage) {
-                    throw new \Exception('Failed to resize image.');
-                }
-                // get new dimensions after rotate and resize
-                $new_width = intval(imagesx($image));
-                $new_height = intval(imagesy($image));
+                if ($growCanvas) {
+                    // Keep the full rotated bounding box instead of shrinking it back down to
+                    // the original footprint, so tilted placeholders/layers don't get squeezed.
+                    if ($useTransparentBackground) {
+                        imagesavealpha($rotated, true);
+                    }
+                    $new = $rotated;
+                } else {
+                    // Create a new true color image
+                    $new = imagecreatetruecolor($old_width, $old_height);
+                    if (!$new) {
+                        throw new \Exception('Failed to create new image canvas.');
+                    }
+                    if ($useTransparentBackground) {
+                        // Enable transparency
+                        imagesavealpha($new, true);
+                        imagealphablending($new, false);
+                    }
+                    if (!imagefill($new, 0, 0, (int)$background)) {
+                        throw new \Exception('Cannot fill image.');
+                    }
 
-                // center rotated image
-                $x = intval(($old_width - $new_width) / 2);
-                $y = intval(($old_height - $new_height) / 2);
+                    // make sure width and/or height fits into old dimensions
+                    $rotated = self::resizeImage($rotated, intval($old_width), intval($old_height));
+                    if (!$rotated instanceof \GdImage) {
+                        throw new \Exception('Failed to resize image.');
+                    }
+                    // get new dimensions after rotate and resize
+                    $new_width = intval(imagesx($rotated));
+                    $new_height = intval(imagesy($rotated));
 
-                // copy rotated image to new image with old dimensions
-                if (!imagecopy($new, $image, $x, $y, 0, 0, $new_width, $new_height)) {
-                    throw new \Exception('Cannot copy rotated image to new image.');
+                    // center rotated image
+                    $x = intval(($old_width - $new_width) / 2);
+                    $y = intval(($old_height - $new_height) / 2);
+
+                    // copy rotated image to new image with old dimensions
+                    if (!imagecopy($new, $rotated, $x, $y, 0, 0, $new_width, $new_height)) {
+                        throw new \Exception('Cannot copy rotated image to new image.');
+                    }
                 }
             }
             $this->imageModified = true;
@@ -644,6 +654,12 @@ class Image
                 throw new \Exception('Cannot create new image.');
             }
 
+            // Keep the source's alpha channel (e.g. PNG logos), instead of compositing it onto
+            // the black default background of a fresh truecolor image.
+            imagealphablending($new, false);
+            imagesavealpha($new, true);
+            imagefill($new, 0, 0, (int) imagecolorallocatealpha($new, 0, 0, 0, 127));
+
             // If the new width is greater than the actual width of the image, then the height is too large and the rest is cut off, or vice versa
             if ($new_width > $old_width) {
                 // Cut point by height
@@ -659,6 +675,9 @@ class Image
                     throw new \Exception('Cannot resize and crop image by width.');
                 }
             }
+
+            // Restore default blending so later drawing onto this image composites normally.
+            imagealphablending($new, true);
 
             $this->imageModified = true;
             return $new;
@@ -788,7 +807,7 @@ class Image
                 if ($font === false) {
                     throw new \Exception('Failed to download font from: ' . $this->fontPath);
                 }
-                file_put_contents($tempFontPath, $this->fontPath);
+                file_put_contents($tempFontPath, $font);
                 $fontPath = $tempFontPath;
                 $isTempFont = true;
             } else {
@@ -842,6 +861,289 @@ class Image
     }
 
     /**
+     * Apply multiple text objects on the source image resource.
+     *
+     * @param array<int, array<string, mixed>> $textLayers
+     */
+    public function applyTextLayers(GdImage $sourceResource, array $textLayers): GdImage
+    {
+        try {
+            foreach ($textLayers as $layer) {
+                $text = isset($layer['text']) && is_string($layer['text']) ? $layer['text'] : '';
+                if ($text === '') {
+                    continue;
+                }
+
+                $fontPathSetting = isset($layer['fontPath']) && is_string($layer['fontPath']) && $layer['fontPath'] !== ''
+                    ? $layer['fontPath']
+                    : $this->fontPath;
+                $tempFontPath = $_SERVER['DOCUMENT_ROOT'] . '/tempfont-v2.ttf';
+                $isTempFont = false;
+
+                $fontSize = isset($layer['fontSize']) ? max((int) $layer['fontSize'], 1) : $this->fontSize;
+                $fontRotation = isset($layer['rotation']) ? (int) $layer['rotation'] : $this->fontRotation;
+                $boxX = isset($layer['x']) ? (int) $layer['x'] : $this->fontLocationX;
+                $boxY = isset($layer['y']) ? (int) $layer['y'] : $this->fontLocationY;
+                $boxWidth = isset($layer['width']) && (int) $layer['width'] > 0 ? (int) $layer['width'] : null;
+                $boxHeight = isset($layer['height']) && (int) $layer['height'] > 0 ? (int) $layer['height'] : null;
+                $textAlign = isset($layer['textAlign']) && is_string($layer['textAlign']) ? $layer['textAlign'] : 'left';
+                $verticalAlign = isset($layer['verticalAlign']) && is_string($layer['verticalAlign']) ? $layer['verticalAlign'] : 'top';
+                $fontColor = isset($layer['fontColor']) && is_string($layer['fontColor'])
+                    ? $layer['fontColor']
+                    : $this->fontColor;
+
+                $colorComponents = self::getColorComponents($fontColor);
+                list($r, $g, $b) = $colorComponents;
+                $color = intval(imagecolorallocate($sourceResource, $r, $g, $b));
+
+                if (PathUtility::isUrl($fontPathSetting)) {
+                    $fontFileData = @file_get_contents($fontPathSetting);
+                    if ($fontFileData === false) {
+                        throw new \Exception('Failed to download font from: ' . $fontPathSetting);
+                    }
+
+                    file_put_contents($tempFontPath, $fontFileData);
+                    $fontPath = $tempFontPath;
+                    $isTempFont = true;
+                } else {
+                    $fontPath = FontUtility::getFontPath($fontPathSetting);
+                }
+
+                // Re-wrap the text server-side (using the same font/size as the preview) so multi-line
+                // boxes break at the same width instead of relying on the raw, un-wrapped string.
+                $lines = $boxWidth !== null
+                    ? self::wrapTextToWidth($text, $fontSize, $fontPath, $boxWidth)
+                    : (preg_split('/\r\n|\r|\n/', $text) ?: [$text]);
+
+                $lineHeight = (int) round($fontSize * 1.16);
+                $blockHeight = $lineHeight * count($lines);
+
+                $startY = 0.0;
+                if ($boxHeight !== null) {
+                    if ($verticalAlign === 'middle') {
+                        $startY = ($boxHeight - $blockHeight) / 2;
+                    } elseif ($verticalAlign === 'bottom') {
+                        $startY = $boxHeight - $blockHeight;
+                    }
+                }
+
+                $angleRad = deg2rad($fontRotation);
+                $cos = cos($angleRad);
+                $sin = sin($angleRad);
+
+                foreach ($lines as $index => $line) {
+                    if ($line === '') {
+                        continue;
+                    }
+
+                    $localX = 0.0;
+                    if ($boxWidth !== null && $textAlign !== 'left') {
+                        $lineWidth = self::measureTextWidth($line, $fontSize, $fontPath);
+                        if ($textAlign === 'center') {
+                            $localX = ($boxWidth - $lineWidth) / 2;
+                        } elseif ($textAlign === 'right') {
+                            $localX = $boxWidth - $lineWidth;
+                        }
+                    }
+                    // baseline sits roughly one font size below the top of its own line
+                    $localY = $startY + $lineHeight * $index + $fontSize;
+
+                    // rotate the line's offset around the box origin so wrapped/aligned lines
+                    // stay stacked along the box's own (possibly rotated) axis
+                    $lineX = (int) round($boxX + $localX * $cos + $localY * $sin);
+                    $lineY = (int) round($boxY - $localX * $sin + $localY * $cos);
+
+                    if (!imagettftext($sourceResource, $fontSize, $fontRotation, $lineX, $lineY, $color, $fontPath, $line)) {
+                        throw new \Exception('Could not add v2 text line to resource.');
+                    }
+                }
+
+                if ($isTempFont && file_exists($tempFontPath)) {
+                    if (!unlink($tempFontPath)) {
+                        $this->addErrorData('Failed to delete tmp font: ' . $tempFontPath);
+                    }
+                }
+            }
+
+            $this->imageModified = true;
+            return $sourceResource;
+        } catch (\Exception $e) {
+            $this->addErrorData($e->getMessage());
+
+            if ($this->debugLevel > 1) {
+                throw $e;
+            }
+
+            return $sourceResource;
+        }
+    }
+
+    /**
+     * Measure the rendered pixel width of a single line of text for the given font/size.
+     */
+    private static function measureTextWidth(string $text, int $fontSize, string $fontPath): float
+    {
+        if ($text === '' || $fontPath === '') {
+            return 0.0;
+        }
+
+        $bbox = imagettfbbox($fontSize, 0, $fontPath, $text);
+        if ($bbox === false) {
+            return 0.0;
+        }
+
+        return (float) abs($bbox[2] - $bbox[0]);
+    }
+
+    /**
+     * Greedy word-wrap: breaks `$text` into lines that each fit within `$maxWidth` pixels,
+     * measured with the same font file/size used for the final render.
+     *
+     * @return array<int, string>
+     */
+    private static function wrapTextToWidth(string $text, int $fontSize, string $fontPath, int $maxWidth): array
+    {
+        $paragraphs = preg_split('/\r\n|\r|\n/', $text) ?: [$text];
+        $lines = [];
+
+        foreach ($paragraphs as $paragraph) {
+            $words = array_values(array_filter(preg_split('/\s+/', $paragraph) ?: [], static fn (string $word): bool => $word !== ''));
+
+            if (empty($words)) {
+                $lines[] = '';
+                continue;
+            }
+
+            $current = '';
+            foreach ($words as $word) {
+                $candidate = $current === '' ? $word : $current . ' ' . $word;
+                $width = self::measureTextWidth($candidate, $fontSize, $fontPath);
+
+                if ($width > $maxWidth && $current !== '') {
+                    $lines[] = $current;
+                    $current = $word;
+                } else {
+                    $current = $candidate;
+                }
+            }
+
+            if ($current !== '') {
+                $lines[] = $current;
+            }
+        }
+
+        return $lines ?: [''];
+    }
+
+    /**
+     * Make every pixel close to the given color fully transparent.
+     *
+     * Mirrors fabric.js' RemoveColor filter used for the editor preview: a pixel is removed when
+     * each of its r, g and b channels differs from the target by less than tolerance% of 255.
+     *
+     * @param float $tolerance Percentage (0-100).
+     */
+    public function removeColor(GdImage $image, string $hexColor, float $tolerance): GdImage
+    {
+        [$targetR, $targetG, $targetB] = self::getColorComponents($hexColor);
+        $distance = max(0.0, min(100.0, $tolerance)) / 100 * 255;
+
+        if (!imageistruecolor($image)) {
+            imagepalettetotruecolor($image);
+        }
+        imagealphablending($image, false);
+        imagesavealpha($image, true);
+        $transparent = (int) imagecolorallocatealpha($image, 0, 0, 0, 127);
+
+        $width = imagesx($image);
+        $height = imagesy($image);
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $rgba = imagecolorat($image, $x, $y);
+                if (
+                    abs((($rgba >> 16) & 0xFF) - $targetR) < $distance
+                    && abs((($rgba >> 8) & 0xFF) - $targetG) < $distance
+                    && abs(($rgba & 0xFF) - $targetB) < $distance
+                ) {
+                    imagesetpixel($image, $x, $y, $transparent);
+                }
+            }
+        }
+
+        imagealphablending($image, true);
+        $this->imageModified = true;
+
+        return $image;
+    }
+
+    /**
+     * Apply picture layers onto a destination image resource.
+     *
+     * @param array<int, array<string, mixed>> $imageLayers
+     */
+    public function applyImageLayers(GdImage $destinationResource, array $imageLayers): GdImage
+    {
+        try {
+            foreach ($imageLayers as $layer) {
+                $path = isset($layer['path']) && is_string($layer['path']) ? $layer['path'] : '';
+                if ($path === '') {
+                    continue;
+                }
+
+                $targetX = isset($layer['x']) ? (int) $layer['x'] : 0;
+                $targetY = isset($layer['y']) ? (int) $layer['y'] : 0;
+                $targetWidth = max(1, isset($layer['width']) ? (int) $layer['width'] : 1);
+                $targetHeight = max(1, isset($layer['height']) ? (int) $layer['height'] : 1);
+                // Editor rotation angles are clockwise, while GD's imagerotate() rotates
+                // counter-clockwise for positive degrees, so the sign must be flipped here.
+                $rotation = isset($layer['rotation']) ? -(int) $layer['rotation'] : 0;
+
+                $layerResource = $this->createFromImage($path);
+                if (!$layerResource instanceof \GdImage) {
+                    continue;
+                }
+
+                $layerResource = $this->resizeCropImage($layerResource, $targetWidth, $targetHeight);
+                if (!$layerResource instanceof \GdImage) {
+                    continue;
+                }
+
+                $transparentColor = isset($layer['transparentColor']) && is_string($layer['transparentColor']) ? $layer['transparentColor'] : '';
+                if (preg_match('/^#[0-9a-f]{6}$/i', $transparentColor) === 1) {
+                    $tolerance = isset($layer['transparentTolerance']) ? (float) $layer['transparentTolerance'] : 10.0;
+                    $layerResource = $this->removeColor($layerResource, $transparentColor, $tolerance);
+                }
+
+                if ($rotation !== 0) {
+                    $layerResource = $this->rotateResizeImage(
+                        image: $layerResource,
+                        degrees: $rotation,
+                        useTransparentBackground: true
+                    );
+                    if (!$layerResource instanceof \GdImage) {
+                        continue;
+                    }
+                    $targetWidth = imagesx($layerResource);
+                    $targetHeight = imagesy($layerResource);
+                }
+
+                imagecopy($destinationResource, $layerResource, $targetX, $targetY, 0, 0, $targetWidth, $targetHeight);
+            }
+
+            $this->imageModified = true;
+            return $destinationResource;
+        } catch (\Exception $e) {
+            $this->addErrorData($e->getMessage());
+
+            if ($this->debugLevel > 1) {
+                throw $e;
+            }
+
+            return $destinationResource;
+        }
+    }
+
+    /**
      * Set the picture options for adding a picture to image resource.
      */
     public function setAddPictureOptions(int $x, int $y, int $width, int $height, int $rotation, ?bool $applyFrame = null): void
@@ -862,11 +1164,18 @@ class Image
     public function addPicture(GdImage $imageResource, GdImage $destinationResource): void
     {
         try {
-            $dX = intval($this->addPictureX);
-            $dY = intval($this->addPictureY);
+            $dX = (float) $this->addPictureX;
+            $dY = (float) $this->addPictureY;
             $width = intval($this->addPictureWidth);
             $height = intval($this->addPictureHeight);
-            $degrees = intval($this->addPictureRotation);
+            // The editor's fabric.js group uses originX/originY 'left'/'top', which means the
+            // saved x/y is the position of the top-left corner AFTER rotation is applied
+            // (fabric rotates around the object's center, then reports where that corner ended
+            // up) - not the unrotated corner.
+            $angleDeg = (float) $this->addPictureRotation;
+            // Editor rotation angles are clockwise, while GD's imagerotate() rotates
+            // counter-clockwise for positive degrees, so the sign must be flipped here.
+            $degrees = (int) round(-$angleDeg);
 
             if ($width <= 0 || $height <= 0) {
                 throw new \Exception('Invalid image dimensions or maximum dimensions.');
@@ -886,16 +1195,34 @@ class Image
                 $imageResource = self::rotateResizeImage(
                     image: $imageResource,
                     degrees: $degrees,
-                    useTransparentBackground: true
+                    useTransparentBackground: true,
+                    growCanvas: true
                 );
                 if (!$imageResource instanceof \GdImage) {
                     throw new \Exception('Failed to rotate and resize image.');
                 }
+                $newWidth = intval(imagesx($imageResource));
+                $newHeight = intval(imagesy($imageResource));
                 if (abs($degrees) != 90) {
-                    $width = intval(imagesx($imageResource));
-                    $height = intval(imagesy($imageResource));
+                    // imagerotate() rotates around the image's center, growing the bounding
+                    // box symmetrically. Find where to paste that grown box so the corner point
+                    // fabric tracked (the rotated top-left corner of the original, unrotated
+                    // box) still lands at (dX, dY).
+                    $angleRad = deg2rad($angleDeg);
+                    $cosA = cos($angleRad);
+                    $sinA = sin($angleRad);
+                    // Offset of the unrotated top-left corner from center, rotated by the editor's angle.
+                    $cornerOffsetX = (-$width / 2) * $cosA + ($height / 2) * $sinA;
+                    $cornerOffsetY = (-$width / 2) * $sinA - ($height / 2) * $cosA;
+                    $dX -= $newWidth / 2 + $cornerOffsetX;
+                    $dY -= $newHeight / 2 + $cornerOffsetY;
                 }
+                $width = $newWidth;
+                $height = $newHeight;
             }
+
+            $dX = (int) round($dX);
+            $dY = (int) round($dY);
 
             if (!imagecopy($destinationResource, $imageResource, $dX, $dY, 0, 0, $width, $height)) {
                 throw new \Exception('Can\'t add image to resource.');

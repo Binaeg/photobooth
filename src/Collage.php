@@ -350,6 +350,9 @@ class Collage
         }
         self::reset();
         $imageHandler = new Image();
+        $v2TextLayers = [];
+        $v2ImageLayers = [];
+        $isV2LayoutFromJson = false;
         $imageHandler->jpegQuality = 100;
         $editImages = [];
         $collageConfigFilePath = PathUtility::getAbsolutePath('private/' . $c->collageLayout);
@@ -358,7 +361,138 @@ class Collage
             $collageJson = json_decode((string)file_get_contents($collageConfigFilePath), true);
 
             if (is_array($collageJson)) {
-                if (isset($collageJson['layout']) && !empty($collageJson['layout'])) {
+                if (isset($collageJson['schemaVersion']) && in_array((int) $collageJson['schemaVersion'], [2, 3], true)) {
+                    if (isset($collageJson['mode']) && $collageJson['mode'] === 'single') {
+                        throw new \Exception('Invalid collage document mode: single.');
+                    }
+                    $isV2LayoutFromJson = true;
+                    $width = isset($collageJson['width']) ? (int) $collageJson['width'] : 0;
+                    $height = isset($collageJson['height']) ? (int) $collageJson['height'] : 0;
+                    if ($width > 0 && $height > 0) {
+                        self::$collageWidth = $width;
+                        self::$collageHeight = $height;
+                    }
+
+                    $backgroundConfig = isset($collageJson['background']) && is_array($collageJson['background'])
+                        ? $collageJson['background']
+                        : [];
+                    if (isset($backgroundConfig['color']) && is_string($backgroundConfig['color']) && $backgroundConfig['color'] !== '') {
+                        $c->collageBackgroundColor = $backgroundConfig['color'];
+                    }
+                    if (isset($backgroundConfig['image']) && is_string($backgroundConfig['image']) && $backgroundConfig['image'] !== '') {
+                        $c->collageBackground = $backgroundConfig['image'];
+                    }
+
+                    $frameConfig = isset($collageJson['frame']) && is_array($collageJson['frame'])
+                        ? $collageJson['frame']
+                        : [];
+                    if (isset($frameConfig['path']) && is_string($frameConfig['path'])) {
+                        $c->collageFrame = $frameConfig['path'];
+                    }
+                    if (
+                        isset($frameConfig['mode'])
+                        && is_string($frameConfig['mode'])
+                        && in_array($frameConfig['mode'], ['off', 'once', 'always'], true)
+                    ) {
+                        $c->collageTakeFrame = $frameConfig['mode'];
+                    }
+
+                    $objects = isset($collageJson['objects']) && is_array($collageJson['objects'])
+                        ? $collageJson['objects']
+                        : [];
+
+                    $placeholderObjects = array_values(array_filter($objects, static function ($object): bool {
+                        return is_array($object)
+                            && isset($object['type'])
+                            && $object['type'] === 'placeholder';
+                    }));
+
+                    usort($placeholderObjects, static function (array $left, array $right): int {
+                        $leftIndex = isset($left['placeholderIndex']) ? (int) $left['placeholderIndex'] : 0;
+                        $rightIndex = isset($right['placeholderIndex']) ? (int) $right['placeholderIndex'] : 0;
+                        if ($leftIndex === $rightIndex) {
+                            $leftZ = isset($left['zIndex']) ? (int) $left['zIndex'] : 0;
+                            $rightZ = isset($right['zIndex']) ? (int) $right['zIndex'] : 0;
+                            return $leftZ <=> $rightZ;
+                        }
+                        return $leftIndex <=> $rightIndex;
+                    });
+
+                    if (empty($placeholderObjects)) {
+                        throw new \Exception('Invalid v2 collage document: no placeholder objects found.');
+                    }
+
+                    $layoutConfigArray = [];
+                    $placeholderZIndexes = [];
+                    foreach ($placeholderObjects as $placeholderObject) {
+                        $layoutConfigArray[] = [
+                            isset($placeholderObject['x']) ? (int) round((float) $placeholderObject['x']) : 0,
+                            isset($placeholderObject['y']) ? (int) round((float) $placeholderObject['y']) : 0,
+                            isset($placeholderObject['width']) ? (int) round((float) $placeholderObject['width']) : 0,
+                            isset($placeholderObject['height']) ? (int) round((float) $placeholderObject['height']) : 0,
+                            isset($placeholderObject['rotation']) ? (int) round((float) $placeholderObject['rotation']) : 0,
+                            isset($placeholderObject['frameEnabled']) ? (bool) $placeholderObject['frameEnabled'] : false,
+                        ];
+                        $placeholderZIndexes[] = isset($placeholderObject['zIndex']) ? (int) $placeholderObject['zIndex'] : 0;
+                    }
+
+                    $textObjects = array_values(array_filter($objects, static function ($object): bool {
+                        return is_array($object)
+                            && isset($object['type'])
+                            && $object['type'] === 'text';
+                    }));
+                    usort($textObjects, static function (array $left, array $right): int {
+                        $leftZ = isset($left['zIndex']) ? (int) $left['zIndex'] : 0;
+                        $rightZ = isset($right['zIndex']) ? (int) $right['zIndex'] : 0;
+                        return $leftZ <=> $rightZ;
+                    });
+
+                    foreach ($textObjects as $textObject) {
+                        $v2TextLayers[] = [
+                            'text' => isset($textObject['text']) && is_string($textObject['text']) ? $textObject['text'] : '',
+                            'x' => isset($textObject['x']) ? (int) round((float) $textObject['x']) : 0,
+                            'y' => isset($textObject['y']) ? (int) round((float) $textObject['y']) : 0,
+                            'width' => isset($textObject['width']) ? (int) round((float) $textObject['width']) : 0,
+                            'height' => isset($textObject['height']) ? (int) round((float) $textObject['height']) : 0,
+                            'rotation' => isset($textObject['rotation']) ? (int) round((float) $textObject['rotation']) : 0,
+                            'fontPath' => isset($textObject['fontPath']) && is_string($textObject['fontPath']) && $textObject['fontPath'] !== '' ? $textObject['fontPath'] : $c->textOnCollageFont,
+                            'fontSize' => isset($textObject['fontSize']) ? (int) round((float) $textObject['fontSize']) : $c->textOnCollageFontSize,
+                            'fontColor' => isset($textObject['color']) && is_string($textObject['color']) ? $textObject['color'] : $c->textOnCollageFontColor,
+                            'textAlign' => isset($textObject['textAlign']) && is_string($textObject['textAlign']) ? $textObject['textAlign'] : 'left',
+                            'verticalAlign' => isset($textObject['verticalAlign']) && is_string($textObject['verticalAlign']) ? $textObject['verticalAlign'] : 'top',
+                            'zIndex' => isset($textObject['zIndex']) ? (int) $textObject['zIndex'] : 0,
+                        ];
+                    }
+
+                    $pictureObjects = array_values(array_filter($objects, static function ($object): bool {
+                        return is_array($object)
+                            && isset($object['type'])
+                            && $object['type'] === 'picture';
+                    }));
+                    usort($pictureObjects, static function (array $left, array $right): int {
+                        $leftZ = isset($left['zIndex']) ? (int) $left['zIndex'] : 0;
+                        $rightZ = isset($right['zIndex']) ? (int) $right['zIndex'] : 0;
+                        return $leftZ <=> $rightZ;
+                    });
+
+                    foreach ($pictureObjects as $pictureObject) {
+                        $v2ImageLayers[] = [
+                            'path' => isset($pictureObject['path']) && is_string($pictureObject['path']) ? $pictureObject['path'] : '',
+                            'x' => isset($pictureObject['x']) ? (int) round((float) $pictureObject['x']) : 0,
+                            'y' => isset($pictureObject['y']) ? (int) round((float) $pictureObject['y']) : 0,
+                            'width' => isset($pictureObject['width']) ? (int) round((float) $pictureObject['width']) : 1,
+                            'height' => isset($pictureObject['height']) ? (int) round((float) $pictureObject['height']) : 1,
+                            'rotation' => isset($pictureObject['rotation']) ? (int) round((float) $pictureObject['rotation']) : 0,
+                            'transparentColor' => isset($pictureObject['transparentColor']) && is_string($pictureObject['transparentColor']) ? $pictureObject['transparentColor'] : '',
+                            'transparentTolerance' => isset($pictureObject['transparentTolerance']) ? (float) $pictureObject['transparentTolerance'] : 10.0,
+                            'zIndex' => isset($pictureObject['zIndex']) ? (int) $pictureObject['zIndex'] : 0,
+                        ];
+                    }
+
+                    $c->collageLimit = count($layoutConfigArray);
+                    $c->collagePlaceholder = false;
+                    $c->textOnCollageEnabled = !empty($v2TextLayers) ? 'enabled' : 'disabled';
+                } elseif (isset($collageJson['layout']) && !empty($collageJson['layout'])) {
                     $layoutConfigArray = $collageJson['layout'];
 
                     if (isset($collageJson['background_color']) && !empty($collageJson['background_color'])) {
@@ -563,7 +697,7 @@ class Collage
                 $singlePictureOptions = [];
                 for ($j = 0; $j < count($layoutConfig); $j++) {
                     $processed = $layoutConfig[$j];
-                    if ($j !== 5) {
+                    if ($j !== 5 && !$isV2LayoutFromJson) {
                         $value = str_replace(['x', 'y'], [self::$collageWidth, self::$collageHeight], $layoutConfig[$j]);
                         $processed = Helper::doMath($value);
                     }
@@ -579,22 +713,90 @@ class Collage
             throw new \Exception('Failed to get picture options.');
         }
 
-        foreach ($pictureOptions as $i => $singlePictureOptions) {
-            $tmpImg = $imageHandler->createFromImage($editImages[$i]);
-            if (!$tmpImg instanceof \GdImage) {
-                throw new \Exception('Failed to create tmp image resource.');
+        if ($isV2LayoutFromJson) {
+            // Draw placeholders, static pictures and text in a single pass ordered by the
+            // editor's zIndex, so overlapping objects composite in the order the user arranged
+            // them instead of always drawing photos, then pictures, then text.
+            $drawOps = [];
+            foreach ($pictureOptions as $i => $singlePictureOptions) {
+                $drawOps[] = [
+                    'kind' => 'placeholder',
+                    'zIndex' => $placeholderZIndexes[$i] ?? $i,
+                    'order' => count($drawOps),
+                    'options' => $singlePictureOptions,
+                    'editImage' => $editImages[$i],
+                ];
             }
-            $imageHandler->setAddPictureOptions(
-                (int)$singlePictureOptions[0],
-                (int)$singlePictureOptions[1],
-                (int)$singlePictureOptions[2],
-                (int)$singlePictureOptions[3],
-                (int)$singlePictureOptions[4],
-                isset($singlePictureOptions[5]) ? (bool)$singlePictureOptions[5] : null
-            );
+            foreach ($v2ImageLayers as $layer) {
+                $drawOps[] = [
+                    'kind' => 'picture',
+                    'zIndex' => $layer['zIndex'] ?? 0,
+                    'order' => count($drawOps),
+                    'layer' => $layer,
+                ];
+            }
+            if ($c->textOnCollageEnabled === 'enabled') {
+                $imageHandler->fontPath = $c->textOnCollageFont;
+                foreach ($v2TextLayers as $layer) {
+                    $drawOps[] = [
+                        'kind' => 'text',
+                        'zIndex' => $layer['zIndex'] ?? 0,
+                        'order' => count($drawOps),
+                        'layer' => $layer,
+                    ];
+                }
+            }
 
-            $imageHandler->addPicture($tmpImg, $my_collage);
-            unset($tmpImg);
+            usort($drawOps, static function (array $left, array $right): int {
+                return $left['zIndex'] <=> $right['zIndex'] ?: $left['order'] <=> $right['order'];
+            });
+
+            foreach ($drawOps as $op) {
+                if ($op['kind'] === 'placeholder') {
+                    $tmpImg = $imageHandler->createFromImage($op['editImage']);
+                    if (!$tmpImg instanceof \GdImage) {
+                        throw new \Exception('Failed to create tmp image resource.');
+                    }
+                    $imageHandler->setAddPictureOptions(
+                        (int) $op['options'][0],
+                        (int) $op['options'][1],
+                        (int) $op['options'][2],
+                        (int) $op['options'][3],
+                        (int) $op['options'][4],
+                        isset($op['options'][5]) ? (bool) $op['options'][5] : null
+                    );
+                    $imageHandler->addPicture($tmpImg, $my_collage);
+                    unset($tmpImg);
+                } elseif ($op['kind'] === 'picture') {
+                    $my_collage = $imageHandler->applyImageLayers($my_collage, [$op['layer']]);
+                    if (!$my_collage instanceof \GdImage) {
+                        throw new \Exception('Failed to apply v2 image layers to collage resource.');
+                    }
+                } elseif ($op['kind'] === 'text') {
+                    $my_collage = $imageHandler->applyTextLayers($my_collage, [$op['layer']]);
+                    if (!$my_collage instanceof \GdImage) {
+                        throw new \Exception('Failed to apply v2 text layers to collage resource.');
+                    }
+                }
+            }
+        } else {
+            foreach ($pictureOptions as $i => $singlePictureOptions) {
+                $tmpImg = $imageHandler->createFromImage($editImages[$i]);
+                if (!$tmpImg instanceof \GdImage) {
+                    throw new \Exception('Failed to create tmp image resource.');
+                }
+                $imageHandler->setAddPictureOptions(
+                    (int)$singlePictureOptions[0],
+                    (int)$singlePictureOptions[1],
+                    (int)$singlePictureOptions[2],
+                    (int)$singlePictureOptions[3],
+                    (int)$singlePictureOptions[4],
+                    isset($singlePictureOptions[5]) ? (bool)$singlePictureOptions[5] : null
+                );
+
+                $imageHandler->addPicture($tmpImg, $my_collage);
+                unset($tmpImg);
+            }
         }
 
         if (self::$drawDashedLine == true) {
@@ -615,7 +817,7 @@ class Collage
             }
         }
 
-        if ($c->textOnCollageEnabled === 'enabled') {
+        if (!$isV2LayoutFromJson && $c->textOnCollageEnabled === 'enabled') {
             $imageHandler->fontSize = $c->textOnCollageFontSize;
             $imageHandler->fontRotation = $c->textOnCollageRotation;
             $imageHandler->fontLocationX = $c->textOnCollageLocationX;

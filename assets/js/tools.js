@@ -240,6 +240,40 @@ const photoboothTools = (function () {
         });
     };
 
+    api.alert = async (message) => {
+        return new Promise((resolve) => {
+            const element = document.createElement('dialog');
+            element.classList.add('dialog');
+            element.classList.add('rotarygroup');
+
+            const messageElement = document.createElement('div');
+            messageElement.classList.add('dialog-message');
+            messageElement.textContent = message;
+            element.appendChild(messageElement);
+
+            const buttonbar = document.createElement('div');
+            buttonbar.classList.add('dialog-buttonbar');
+            element.appendChild(buttonbar);
+
+            const okButton = api.button.create('confirm', 'fa fa-check', 'default', 'dialog-');
+            okButton.addEventListener('click', () => {
+                element.close(true);
+                element.remove();
+                resolve();
+            });
+            buttonbar.appendChild(okButton);
+
+            element.addEventListener('cancel', function () {
+                element.close(true);
+                element.remove();
+                resolve();
+            });
+
+            document.body.append(element);
+            element.showModal();
+        });
+    };
+
     api.askCopies = async () => {
         return new Promise((resolve) => {
             const element = document.createElement('dialog');
@@ -354,7 +388,22 @@ const photoboothTools = (function () {
         }, to);
     };
 
-    api.printImage = function (imageSrc, copies, cb) {
+    api.getPrintQueueJobCount = async function () {
+        try {
+            const response = await fetch(environment.publicFolders.api + '/printDB.php?action=getQueueJobCount', {
+                cache: 'no-store'
+            });
+            const data = await response.json();
+
+            return data.jobCount || 0;
+        } catch (error) {
+            api.console.log('ERROR: Failed to fetch print queue job count: ', error);
+
+            return 0;
+        }
+    };
+
+    api.printImage = async function (imageSrc, copies, cb) {
         const handlePrintResponse = function (data) {
             api.console.log('Picture processed: ', data);
 
@@ -406,7 +455,8 @@ const photoboothTools = (function () {
                 if (parsed && parsed.status) {
                     return parsed;
                 }
-            } catch {
+            } catch (ignored) {
+                api.console.log('Failed to parse response as JSON.', ignored);
                 // Continue with relaxed extraction below.
             }
 
@@ -421,7 +471,8 @@ const photoboothTools = (function () {
                     if (candidate && candidate.status) {
                         return candidate;
                     }
-                } catch {
+                } catch (ignored) {
+                    api.console.log('Failed to parse candidate response as JSON.', ignored);
                     // Try next candidate.
                 }
             }
@@ -436,6 +487,16 @@ const photoboothTools = (function () {
         } else if (api.isPrinting) {
             api.console.log('Printing in progress: ' + api.isPrinting);
         } else {
+            const queueJobCount = await api.getPrintQueueJobCount();
+            if (queueJobCount > 0) {
+                api.console.log('Print blocked: printer queue has ' + queueJobCount + ' pending job(s), likely out of paper.');
+                await api.alert(api.getTranslation('print_queue_confirm'));
+                if (typeof cb === 'function') {
+                    cb();
+                }
+                return;
+            }
+
             api.overlay.show(api.getTranslation('printing'));
             api.isPrinting = true;
             if (typeof remoteBuzzerClient !== 'undefined') {

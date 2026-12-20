@@ -50,6 +50,7 @@ class SyncToDrive {
 
     validateRsync() {
         try {
+            log('Checking rsync availability with: command -v rsync');
             execSync('command -v rsync', { stdio: 'ignore' });
         } catch (err) {
             log('test' + err.message);
