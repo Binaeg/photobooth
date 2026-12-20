@@ -1006,21 +1006,27 @@
         }
     }
 
-    function renderPictureGrid(images) {
+    function renderPictureGrid(groups) {
         if (!picturePickerGrid) {
             return;
         }
 
         picturePickerGrid.innerHTML = '';
-        const hasImages = Array.isArray(images) && images.length > 0;
+        const visibleGroups = (Array.isArray(groups) ? groups : []).filter((group) => group && Array.isArray(group.images) && group.images.length);
         if (picturePickerEmpty) {
-            picturePickerEmpty.classList.toggle('hidden', hasImages);
+            picturePickerEmpty.classList.toggle('hidden', visibleGroups.length > 0);
         }
 
-        if (!hasImages) {
-            return;
-        }
+        visibleGroups.forEach(function (group) {
+            const heading = document.createElement('div');
+            heading.className = 'col-span-full text-xs font-semibold uppercase tracking-wide text-slate-500 border-b border-slate-200 pb-1 mt-2 first:mt-0';
+            heading.textContent = group.label + ' (' + group.images.length + ')';
+            picturePickerGrid.appendChild(heading);
+            renderPictureButtons(group.images);
+        });
+    }
 
+    function renderPictureButtons(images) {
         images.forEach(function (image) {
             const button = document.createElement('button');
             button.type = 'button';
@@ -1048,7 +1054,12 @@
                 return response.json();
             })
             .then(function (data) {
-                renderPictureGrid(data && data.success ? data.images : []);
+                if (!data || !data.success) {
+                    renderPictureGrid([]);
+                    return;
+                }
+                // Older responses only had a flat list of the editor's own uploads.
+                renderPictureGrid(Array.isArray(data.groups) ? data.groups : [{ label: 'collage', images: data.images || [] }]);
             })
             .catch(function (error) {
                 console.log('Unable to load pictures', error);

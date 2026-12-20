@@ -3,6 +3,7 @@ require_once '../../lib/boot.php';
 
 use Photobooth\FileUploader;
 use Photobooth\Service\LoggerService;
+use Photobooth\UsbImporter;
 use Photobooth\Utility\ImageUtility;
 use Photobooth\Utility\PathUtility;
 
@@ -40,12 +41,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     exit();
 }
 
-$files = ImageUtility::getImagesFromPath(COLLAGE_IMAGES_FOLDER, false);
-$images = array_map(static function (string $absolutePath): array {
-    return [
-        'name' => basename($absolutePath),
-        'url' => PathUtility::getPublicPath($absolutePath),
-    ];
-}, $files);
+// Own uploads first, then every folder the USB importer can fill (backgrounds imported from a
+// stick land in private/images/keyingBackgrounds by default).
+$folders = array_values(array_unique(array_merge([COLLAGE_IMAGES_FOLDER], UsbImporter::allowedFolders)));
 
-echo json_encode(['success' => true, 'images' => $images]);
+$groups = [];
+$images = [];
+foreach ($folders as $folder) {
+    $absoluteFolder = PathUtility::getAbsolutePath($folder);
+    if (!is_dir($absoluteFolder)) {
+        continue;
+    }
+
+    try {
+        $files = ImageUtility::getImagesFromPath($folder, false);
+    } catch (\Exception $e) {
+        continue;
+    }
+    sort($files, SORT_NATURAL | SORT_FLAG_CASE);
+
+    $folderImages = array_map(static function (string $absolutePath) use ($folder): array {
+        return [
+            'name' => basename($absolutePath),
+            'url' => PathUtility::getPublicPath($absolutePath),
+            'folder' => $folder,
+        ];
+    }, $files);
+
+    if (empty($folderImages)) {
+        continue;
+    }
+
+    $groups[] = [
+        'folder' => $folder,
+        'label' => str_replace('private/images/', '', $folder),
+        'images' => $folderImages,
+    ];
+    $images = array_merge($images, $folderImages);
+}
+
+echo json_encode(['success' => true, 'groups' => $groups, 'images' => $images]);
