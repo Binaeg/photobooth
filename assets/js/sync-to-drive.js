@@ -62,6 +62,10 @@ class SyncToDrive {
 
     start() {
         try {
+            // Do not mount/unmount the stick while the USB background import is reading from it
+            if (this.isUsbImportRunning()) {
+                throw new Error('USB import in progress - skipping this sync run.');
+            }
             const device = this.findDevice(this.driveName);
             this.mountDevice(device);
             this.sync(device);
@@ -270,6 +274,28 @@ class SyncToDrive {
         }
 
         this.stop();
+    }
+
+    isUsbImportRunning() {
+        // pid file is written by src/UsbImporter.php while an import is running
+        const pidFile = path.join(this.environment.absoluteFolders.var, 'run/usbimport.pid');
+        let pid;
+        try {
+            pid = parseInt(fs.readFileSync(pidFile, 'utf8'), 10);
+            // eslint-disable-next-line no-unused-vars
+        } catch (err) {
+            return false;
+        }
+        if (!pid) {
+            return false;
+        }
+        try {
+            process.kill(pid, 0);
+            return true;
+        } catch (err) {
+            // EPERM: process exists but belongs to another user
+            return err.code === 'EPERM';
+        }
     }
 
     isWritable(directory) {

@@ -1365,24 +1365,78 @@ function disable_automount() {
     fi
 }
 
+USB_IMPORT_UDEV_RULE="/etc/udev/rules.d/99-photobooth-usb-import.rules"
+USB_IMPORT_SERVICE="/etc/systemd/system/photobooth-usb-import@.service"
+
+# Imports images from the folder "Hintergruende"/"Backgrounds" (case-insensitive)
+# of a USB stick once when it is plugged in.
+function create_usb_import_trigger() {
+    check_installfolderpath || return 1
+
+    local php_bin
+    php_bin=$(command -v php)
+    if [[ -z "$php_bin" ]]; then
+        error "USB Import: php binary not found."
+        return 1
+    fi
+
+    cat >"$USB_IMPORT_SERVICE" <<EOF
+[Unit]
+Description=Photobooth: import backgrounds from USB stick %I
+After=udisks2.service
+Wants=udisks2.service
+
+[Service]
+Type=oneshot
+User=www-data
+Group=www-data
+WorkingDirectory=$INSTALLFOLDERPATH
+ExecStart=$php_bin $INSTALLFOLDERPATH/bin/photobooth photobooth:usb:import /dev/%I
+TimeoutStartSec=600
+EOF
+
+    # Only "add" = plugging in. Mounting/unmounting by the USB sync does not trigger it.
+    cat >"$USB_IMPORT_UDEV_RULE" <<'EOF'
+ACTION=="add", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{ID_FS_USAGE}=="filesystem", TAG+="systemd", ENV{SYSTEMD_WANTS}+="photobooth-usb-import@%k.service"
+EOF
+
+    systemctl daemon-reload >/dev/null 2>&1
+    udevadm control --reload-rules >/dev/null 2>&1
+    return 0
+}
+
+function remove_usb_import_trigger() {
+    local REMOVED=false
+    [[ -f "$USB_IMPORT_UDEV_RULE" ]] && rm -f "$USB_IMPORT_UDEV_RULE" && REMOVED=true
+    [[ -f "$USB_IMPORT_SERVICE" ]] && rm -f "$USB_IMPORT_SERVICE" && REMOVED=true
+    systemctl daemon-reload >/dev/null 2>&1
+    udevadm control --reload-rules >/dev/null 2>&1
+    $REMOVED && return 0 || return 1
+}
+
 function set_usb_sync() {
-    if whiptail --title "USB Sync" \
-        --yesno "Setup USB Sync policy?\n\nThis is needed to use the USB Sync feature of Photobooth.\nUSB Sync can be activated via Adminpanel." \
-        12 60; then
+    if whiptail --title "USB Sync / Import" \
+        --yesno "Setup USB Sync policy?\n\nThis is needed to use the USB Sync feature of Photobooth.\nUSB Sync can be activated via Adminpanel.\n\nAdditionally, images in the folder \"Hintergruende\" or \"Backgrounds\" of a USB stick are imported automatically as backgrounds when the stick is plugged in." \
+        16 70; then
 
         if create_polkit_usb_rule; then
+            local import_msg="USB background import on plug-in enabled."
+            if ! create_usb_import_trigger; then
+                import_msg="Failed to set up USB background import!"
+            fi
             if disable_automount; then
-                confirm "USB Sync" "USB Sync policy created and auto mount settings updated successfully."
+                confirm "USB Sync" "USB Sync policy created and auto mount settings updated successfully.\n$import_msg"
             else
-                confirm "USB Sync" "USB Sync policy created, but no configuration file was found to adjust auto mount."
+                confirm "USB Sync" "USB Sync policy created, but no configuration file was found to adjust auto mount.\n$import_msg"
             fi
         else
             confirm "USB Sync" "Failed to create USB Sync policy!"
         fi
 
     else
+        remove_usb_import_trigger
         if remove_polkit_usb_rule; then
-            confirm "USB Sync" "USB Sync policy removed."
+            confirm "USB Sync" "USB Sync policy and USB background import removed."
         else
             confirm "USB Sync" "No USB Sync policy file found to remove."
         fi
@@ -3326,7 +3380,7 @@ function manage_permissions() {
         if [ "$PHOTOBOOTH_FOUND" = true ]; then
             MENU_OPTIONS+=("2" "Fix general permissions")
             MENU_OPTIONS+=("3" "Adjust PHP Upload limit to 20 MB")
-            MENU_OPTIONS+=("4" "USB Sync policy")
+            MENU_OPTIONS+=("4" "USB Sync policy / USB import")
             if [ "$RUNNING_ON_PI" = true ]; then
                MENU_OPTIONS+=("5" "Add GPIO permission for www-data")
                MENU_OPTIONS+=("6" "Remove GPIO permission for Remotebuzzer Server")
