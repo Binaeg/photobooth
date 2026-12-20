@@ -374,6 +374,8 @@ try {
                             'width' => isset($object['width']) ? (int) $object['width'] : 1,
                             'height' => isset($object['height']) ? (int) $object['height'] : 1,
                             'rotation' => isset($object['rotation']) ? (int) $object['rotation'] : 0,
+                            'transparentColor' => isset($object['transparentColor']) && is_string($object['transparentColor']) ? $object['transparentColor'] : '',
+                            'transparentTolerance' => isset($object['transparentTolerance']) ? (float) $object['transparentTolerance'] : 10.0,
                         ]]);
                     }
 

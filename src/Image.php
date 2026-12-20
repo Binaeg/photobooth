@@ -654,6 +654,12 @@ class Image
                 throw new \Exception('Cannot create new image.');
             }
 
+            // Keep the source's alpha channel (e.g. PNG logos), instead of compositing it onto
+            // the black default background of a fresh truecolor image.
+            imagealphablending($new, false);
+            imagesavealpha($new, true);
+            imagefill($new, 0, 0, (int) imagecolorallocatealpha($new, 0, 0, 0, 127));
+
             // If the new width is greater than the actual width of the image, then the height is too large and the rest is cut off, or vice versa
             if ($new_width > $old_width) {
                 // Cut point by height
@@ -669,6 +675,9 @@ class Image
                     throw new \Exception('Cannot resize and crop image by width.');
                 }
             }
+
+            // Restore default blending so later drawing onto this image composites normally.
+            imagealphablending($new, true);
 
             $this->imageModified = true;
             return $new;
@@ -1027,6 +1036,47 @@ class Image
     }
 
     /**
+     * Make every pixel close to the given color fully transparent.
+     *
+     * Mirrors fabric.js' RemoveColor filter used for the editor preview: a pixel is removed when
+     * each of its r, g and b channels differs from the target by less than tolerance% of 255.
+     *
+     * @param float $tolerance Percentage (0-100).
+     */
+    public function removeColor(GdImage $image, string $hexColor, float $tolerance): GdImage
+    {
+        [$targetR, $targetG, $targetB] = self::getColorComponents($hexColor);
+        $distance = max(0.0, min(100.0, $tolerance)) / 100 * 255;
+
+        if (!imageistruecolor($image)) {
+            imagepalettetotruecolor($image);
+        }
+        imagealphablending($image, false);
+        imagesavealpha($image, true);
+        $transparent = (int) imagecolorallocatealpha($image, 0, 0, 0, 127);
+
+        $width = imagesx($image);
+        $height = imagesy($image);
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $rgba = imagecolorat($image, $x, $y);
+                if (
+                    abs((($rgba >> 16) & 0xFF) - $targetR) < $distance
+                    && abs((($rgba >> 8) & 0xFF) - $targetG) < $distance
+                    && abs(($rgba & 0xFF) - $targetB) < $distance
+                ) {
+                    imagesetpixel($image, $x, $y, $transparent);
+                }
+            }
+        }
+
+        imagealphablending($image, true);
+        $this->imageModified = true;
+
+        return $image;
+    }
+
+    /**
      * Apply picture layers onto a destination image resource.
      *
      * @param array<int, array<string, mixed>> $imageLayers
@@ -1056,6 +1106,12 @@ class Image
                 $layerResource = $this->resizeCropImage($layerResource, $targetWidth, $targetHeight);
                 if (!$layerResource instanceof \GdImage) {
                     continue;
+                }
+
+                $transparentColor = isset($layer['transparentColor']) && is_string($layer['transparentColor']) ? $layer['transparentColor'] : '';
+                if (preg_match('/^#[0-9a-f]{6}$/i', $transparentColor) === 1) {
+                    $tolerance = isset($layer['transparentTolerance']) ? (float) $layer['transparentTolerance'] : 10.0;
+                    $layerResource = $this->removeColor($layerResource, $transparentColor, $tolerance);
                 }
 
                 if ($rotation !== 0) {

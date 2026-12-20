@@ -267,14 +267,18 @@ foreach ($fontPaths as $fontDir) {
     }
 
     foreach ($files as $name => $absoluteFontPath) {
-        $origin = ltrim(str_replace(PathUtility::getRootPath(), '', $absoluteFontPath), '/');
+        // Normalize to forward slashes: on Windows the root path uses backslashes, which
+        // would otherwise leak into both the stored fontPath and the public font URL.
+        $normalizedFontPath = str_replace('\\', '/', $absoluteFontPath);
+        $normalizedRoot = rtrim(str_replace('\\', '/', PathUtility::getRootPath()), '/') . '/';
+        $origin = ltrim(str_replace($normalizedRoot, '', $normalizedFontPath), '/');
         $publicUrl = PathUtility::getPublicPath($origin);
         $availableFonts[] = [
             'name' => $name,
             'origin' => $origin,
             'url' => $publicUrl,
         ];
-        $fontFaceStyles .= '@font-face { font-family: "' . addslashes($name) . '"; src: url(' . $publicUrl . ') format("truetype"); }' . "\n";
+        $fontFaceStyles .= '@font-face { font-family: "' . addslashes($name) . '"; src: url("' . addslashes($publicUrl) . '") format("truetype"); font-display: block; }' . "\n";
     }
 }
 
@@ -376,6 +380,26 @@ $availableFontsJson = htmlspecialchars(json_encode($availableFonts, JSON_UNESCAP
                     </div>
                 </div>
 
+                <div id="picture_properties_panel" class="hidden w-full p-3 rounded-md bg-emerald-50 border border-emerald-200 flex flex-wrap items-end gap-4">
+                    <span class="text-xs font-semibold uppercase tracking-wide text-emerald-700 w-full">Bild bearbeiten</span>
+                    <label class="flex items-center gap-2 h-10 text-sm font-semibold text-slate-700" for="is_picture_transparent_enabled">
+                        <input id="is_picture_transparent_enabled" type="checkbox" class="w-4 h-4" />
+                        Farbe transparent machen
+                    </label>
+                    <div class="flex flex-col gap-1">
+                        <label class="text-xs font-semibold text-slate-600" for="is_picture_transparent_color">Farbe</label>
+                        <div class="flex items-center gap-1">
+                            <input id="is_picture_transparent_color" type="color" value="#ffffff" class="w-12 h-10 rounded border border-slate-300 p-1" />
+                            <button id="is_picture_transparent_pick" type="button" title="Farbe aus dem Bild aufnehmen" class="w-10 h-10 rounded bg-white border border-slate-300"><i class="fa fa-eye-dropper"></i></button>
+                        </div>
+                    </div>
+                    <div class="flex flex-col gap-1">
+                        <label class="text-xs font-semibold text-slate-600" for="is_picture_transparent_tolerance">Toleranz: <span id="is_picture_transparent_tolerance_value">10</span>%</label>
+                        <input id="is_picture_transparent_tolerance" type="range" min="1" max="100" value="10" class="w-48 h-10" />
+                    </div>
+                    <span id="is_picture_pick_hint" class="hidden text-sm text-emerald-800 h-10 flex items-center">Klicke ins Bild, um die Farbe aufzunehmen (Esc bricht ab).</span>
+                </div>
+
                 <div id="picture_picker_modal" class="hidden fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
                     <div class="bg-white rounded-lg shadow-xl w-full max-w-2xl max-h-[80vh] flex flex-col">
                         <div class="flex items-center justify-between p-4 border-b border-slate-200">
@@ -402,7 +426,7 @@ $availableFontsJson = htmlspecialchars(json_encode($availableFonts, JSON_UNESCAP
                 <input id="image_settings_background_fit" type="hidden" value="cover" />
 
                 <div id="image_settings_editor" class="w-full h-full min-h-[72vh] flex flex-col gap-2">
-                    <div class="text-xs text-slate-700">Placeholders resize from corners, keeping their aspect ratio. Text boxes and pictures resize freely from any handle (hold Shift on a picture corner to keep its aspect ratio). Select a text box to edit its content, font, size, color and alignment below. Rotation is enabled for every object.</div>
+                    <div class="text-xs text-slate-700">Placeholders resize from corners, keeping their aspect ratio. Text boxes and pictures resize freely from any handle (hold Shift on a picture corner to keep its aspect ratio). Select a text box to edit its content, font, size, color and alignment below. Rotation is enabled for every object. Arrow keys move the selection by 1px (Shift: 10px). Select a picture to make one of its colors transparent.</div>
                     <div id="image_settings_canvas_viewport" class="w-full h-[72vh] overflow-hidden border-2 border-slate-400 rounded bg-white p-2 flex items-center justify-center">
                         <canvas id="image_settings_canvas" class="shadow-xl"></canvas>
                     </div>

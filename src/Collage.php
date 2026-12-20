@@ -483,6 +483,8 @@ class Collage
                             'width' => isset($pictureObject['width']) ? (int) round((float) $pictureObject['width']) : 1,
                             'height' => isset($pictureObject['height']) ? (int) round((float) $pictureObject['height']) : 1,
                             'rotation' => isset($pictureObject['rotation']) ? (int) round((float) $pictureObject['rotation']) : 0,
+                            'transparentColor' => isset($pictureObject['transparentColor']) && is_string($pictureObject['transparentColor']) ? $pictureObject['transparentColor'] : '',
+                            'transparentTolerance' => isset($pictureObject['transparentTolerance']) ? (float) $pictureObject['transparentTolerance'] : 10.0,
                             'zIndex' => isset($pictureObject['zIndex']) ? (int) $pictureObject['zIndex'] : 0,
                         ];
                     }

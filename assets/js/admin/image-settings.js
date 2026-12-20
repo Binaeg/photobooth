@@ -20,6 +20,12 @@
         uniformScaling: false
     });
 
+    // The CPU filter backend has no texture size limit (WebGL silently skips filters on large
+    // images) and uses exactly the same per-pixel math the PHP renderer reimplements.
+    if (typeof fabric.setFilterBackend === 'function' && fabric.Canvas2dFilterBackend) {
+        fabric.setFilterBackend(new fabric.Canvas2dFilterBackend());
+    }
+
     const modeSelect = document.getElementById('image_settings_mode');
     const widthInput = document.getElementById('image_settings_width');
     const heightInput = document.getElementById('image_settings_height');
@@ -113,22 +119,73 @@
         return found ? found.name : 'sans-serif';
     }
 
-    const loadedFontFamilies = {};
+    // family name -> Promise resolving once the font file is usable by the canvas
+    const fontLoadPromises = {};
 
-    function ensureFontLoaded(origin) {
-        const family = fontFamilyForOrigin(origin);
-        if (family === 'sans-serif' || !window.FontFaceSet || !document.fonts || loadedFontFamilies[family]) {
-            return Promise.resolve(family);
+    function loadFontFamily(font) {
+        if (!font || !font.name) {
+            return Promise.resolve();
+        }
+        if (fontLoadPromises[font.name]) {
+            return fontLoadPromises[font.name];
         }
 
-        return document.fonts.load('16px "' + family + '"')
-            .then(function () {
-                loadedFontFamilies[family] = true;
-                return family;
-            })
-            .catch(function () {
-                return family;
+        let promise;
+        if (typeof FontFace !== 'undefined' && document.fonts && font.url) {
+            // Load the TTF explicitly instead of relying on the @font-face rule: CSS fonts are
+            // only fetched once a DOM element uses them, which never happens for canvas text.
+            const face = new FontFace(font.name, 'url("' + font.url + '")');
+            promise = face.load().then(function (loadedFace) {
+                document.fonts.add(loadedFace);
             });
+        } else if (document.fonts) {
+            promise = document.fonts.load('16px "' + font.name + '"');
+        } else {
+            promise = Promise.resolve();
+        }
+
+        fontLoadPromises[font.name] = promise
+            .catch(function (error) {
+                console.log('Unable to load font ' + font.name, error);
+            })
+            .then(function () {
+                refreshTextObjectsForFamily(font.name);
+            });
+
+        return fontLoadPromises[font.name];
+    }
+
+    function ensureFontLoaded(origin) {
+        const font = getFontOptions().find((entry) => entry.origin === origin);
+        return loadFontFamily(font);
+    }
+
+    function preloadAllFonts() {
+        getFontOptions().forEach(loadFontFamily);
+    }
+
+    // Fabric measures glyph widths once per font family and caches them, and groups cache their
+    // rendering. Both were captured with the fallback font while the real font was still loading,
+    // so they need to be invalidated and the text re-measured once the font becomes available.
+    function refreshTextObjectsForFamily(family) {
+        if (fabric.cache && typeof fabric.cache.clearFontCache === 'function') {
+            fabric.cache.clearFontCache(family);
+        }
+
+        canvas.getObjects().forEach(function (obj) {
+            if (obj.objectType !== 'text') {
+                return;
+            }
+            const textbox = getGroupTextbox(obj);
+            if (!textbox || textbox.fontFamily !== family) {
+                return;
+            }
+            textbox.initDimensions();
+            textbox.set('dirty', true);
+            layoutTextGroup(obj);
+            obj.set('dirty', true);
+        });
+        canvas.requestRenderAll();
     }
 
     function populateFontSelect() {
@@ -506,6 +563,9 @@
     function setTextControls(group) {
         group.set({
             lockScalingFlip: true,
+            // Rendering text groups through a cached bitmap kept showing the fallback font after
+            // the real one had loaded; text groups are cheap enough to draw directly.
+            objectCaching: false,
             borderColor: '#7c3aed',
             cornerColor: '#6d28d9'
         });
@@ -570,7 +630,13 @@
 
         layoutTextGroup(group);
         setTextControls(group);
+        // The object may not be on the canvas yet when the font finishes loading (e.g. while a
+        // document is still waiting for its pictures), so re-measure this instance explicitly.
         ensureFontLoaded(safeFontPath).then(function () {
+            textbox.initDimensions();
+            textbox.set('dirty', true);
+            layoutTextGroup(group);
+            group.set('dirty', true);
             canvas.requestRenderAll();
         });
 
@@ -631,12 +697,233 @@
         updateAlignButtonsState(textbox.textAlign || 'left', group.verticalAlign || 'top');
     }
 
-    function createPictureObject(path, left, top, width, height, angle, callback) {
+    const picturePropertiesPanel = document.getElementById('picture_properties_panel');
+    const pictureTransparentEnabledInput = document.getElementById('is_picture_transparent_enabled');
+    const pictureTransparentColorInput = document.getElementById('is_picture_transparent_color');
+    const pictureTransparentPickButton = document.getElementById('is_picture_transparent_pick');
+    const pictureTransparentToleranceInput = document.getElementById('is_picture_transparent_tolerance');
+    const pictureTransparentToleranceValue = document.getElementById('is_picture_transparent_tolerance_value');
+    const picturePickHint = document.getElementById('is_picture_pick_hint');
+
+    // picture currently waiting for an eyedropper click, or null
+    let colorPickTarget = null;
+
+    function getActivePicture() {
+        const active = canvas.getActiveObject();
+        return active && active.objectType === 'picture' ? active : null;
+    }
+
+    function updatePicturePanel() {
+        if (!picturePropertiesPanel) {
+            return;
+        }
+
+        const img = getActivePicture();
+        if (!img) {
+            picturePropertiesPanel.classList.add('hidden');
+            return;
+        }
+
+        picturePropertiesPanel.classList.remove('hidden');
+        const color = normalizeHexColor(img.transparentColor);
+        const tolerance = Math.round(numberOr(img.transparentTolerance, defaultTransparentTolerance));
+        if (pictureTransparentEnabledInput) {
+            pictureTransparentEnabledInput.checked = color !== '';
+        }
+        if (pictureTransparentColorInput && color) {
+            pictureTransparentColorInput.value = color;
+        }
+        if (pictureTransparentToleranceInput) {
+            pictureTransparentToleranceInput.value = tolerance;
+        }
+        if (pictureTransparentToleranceValue) {
+            pictureTransparentToleranceValue.textContent = tolerance;
+        }
+    }
+
+    function updatePropertyPanels() {
+        if (colorPickTarget && canvas.getActiveObject() !== colorPickTarget) {
+            stopColorPick();
+        }
+        updateTextPanel();
+        updatePicturePanel();
+    }
+
+    // Writes the panel's state onto the active picture and refreshes the preview filter.
+    function applyPicturePanelToActive(commit) {
+        const img = getActivePicture();
+        if (!img) {
+            return;
+        }
+
+        const tolerance = clampNumber(pictureTransparentToleranceInput ? pictureTransparentToleranceInput.value : defaultTransparentTolerance, 1, defaultTransparentTolerance);
+        if (pictureTransparentToleranceValue) {
+            pictureTransparentToleranceValue.textContent = tolerance;
+        }
+
+        const enabled = pictureTransparentEnabledInput ? pictureTransparentEnabledInput.checked : false;
+        img.set({
+            transparentColor: enabled && pictureTransparentColorInput ? normalizeHexColor(pictureTransparentColorInput.value) : '',
+            transparentTolerance: Math.min(100, tolerance)
+        });
+        applyPictureTransparency(img);
+
+        if (commit) {
+            saveHistory();
+        }
+    }
+
+    function startColorPick() {
+        const img = getActivePicture();
+        if (!img) {
+            return;
+        }
+
+        colorPickTarget = img;
+        canvas.defaultCursor = 'crosshair';
+        canvas.hoverCursor = 'crosshair';
+        if (picturePickHint) {
+            picturePickHint.classList.remove('hidden');
+        }
+        if (pictureTransparentPickButton) {
+            pictureTransparentPickButton.classList.add('bg-emerald-600', 'text-white');
+        }
+    }
+
+    function stopColorPick() {
+        colorPickTarget = null;
+        canvas.defaultCursor = 'default';
+        canvas.hoverCursor = 'move';
+        if (picturePickHint) {
+            picturePickHint.classList.add('hidden');
+        }
+        if (pictureTransparentPickButton) {
+            pictureTransparentPickButton.classList.remove('bg-emerald-600', 'text-white');
+        }
+    }
+
+    function toHex(value) {
+        return ('0' + value.toString(16)).slice(-2);
+    }
+
+    // Reads the color of the unfiltered source image at the clicked scene point.
+    function sampleOriginalPixel(img, scenePoint) {
+        const element = typeof img.getOriginalElement === 'function' ? img.getOriginalElement() : img.getElement();
+        if (!element) {
+            return '';
+        }
+
+        const local = fabric.util.transformPoint(scenePoint, fabric.util.invertTransform(img.calcTransformMatrix()));
+        const elementWidth = element.naturalWidth || element.width;
+        const elementHeight = element.naturalHeight || element.height;
+        const px = Math.floor(((local.x + img.width / 2) / img.width) * elementWidth);
+        const py = Math.floor(((local.y + img.height / 2) / img.height) * elementHeight);
+        if (px < 0 || py < 0 || px >= elementWidth || py >= elementHeight) {
+            return '';
+        }
+
+        const sampler = document.createElement('canvas');
+        sampler.width = 1;
+        sampler.height = 1;
+        const context = sampler.getContext('2d', { willReadFrequently: true });
+        context.drawImage(element, px, py, 1, 1, 0, 0, 1, 1);
+        const data = context.getImageData(0, 0, 1, 1).data;
+        return '#' + toHex(data[0]) + toHex(data[1]) + toHex(data[2]);
+    }
+
+    function handleColorPickMouseDown(opt) {
+        if (!colorPickTarget) {
+            return;
+        }
+
+        const img = colorPickTarget;
+        stopColorPick();
+        if (opt.target !== img) {
+            return;
+        }
+
+        const scenePoint = opt.scenePoint || canvas.getScenePoint(opt.e);
+        let color = '';
+        try {
+            color = sampleOriginalPixel(img, scenePoint);
+        } catch (error) {
+            console.log('Unable to sample picture color', error);
+        }
+        if (!color) {
+            return;
+        }
+
+        canvas.setActiveObject(img);
+        if (pictureTransparentColorInput) {
+            pictureTransparentColorInput.value = color;
+        }
+        if (pictureTransparentEnabledInput) {
+            pictureTransparentEnabledInput.checked = true;
+        }
+        applyPicturePanelToActive(true);
+    }
+
+    const arrowKeyDeltas = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1]
+    };
+    let arrowMoveHistoryTimer = null;
+
+    function nudgeActiveObject(key, largeStep) {
+        const activeObject = canvas.getActiveObject();
+        const delta = arrowKeyDeltas[key];
+        if (!activeObject || !delta) {
+            return false;
+        }
+
+        const step = largeStep ? 10 : 1;
+        activeObject.set({
+            left: (activeObject.left || 0) + delta[0] * step,
+            top: (activeObject.top || 0) + delta[1] * step
+        });
+        activeObject.setCoords();
+        canvas.requestRenderAll();
+
+        // Holding an arrow key fires many keydowns; record a single undo step once it settles.
+        clearTimeout(arrowMoveHistoryTimer);
+        arrowMoveHistoryTimer = setTimeout(function () {
+            canvas.fire('object:modified', { target: activeObject });
+        }, 300);
+        return true;
+    }
+
+    const defaultTransparentTolerance = 10;
+
+    function normalizeHexColor(value) {
+        return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : '';
+    }
+
+    // Applies (or clears) the "remove color" filter that previews the transparency the PHP
+    // renderer will apply: every pixel whose r, g and b are each within tolerance% of 255
+    // from the chosen color becomes fully transparent.
+    function applyPictureTransparency(img) {
+        const color = normalizeHexColor(img.transparentColor);
+        if (color) {
+            const tolerance = Math.min(100, Math.max(1, numberOr(img.transparentTolerance, defaultTransparentTolerance)));
+            img.filters = [new fabric.filters.RemoveColor({ color, distance: tolerance / 100 })];
+        } else {
+            img.filters = [];
+        }
+        img.applyFilters();
+        img.set('dirty', true);
+        canvas.requestRenderAll();
+    }
+
+    function createPictureObject(path, left, top, width, height, angle, transparency, callback) {
         fabric.Image.fromURL(toPublicUrl(path), { crossOrigin: 'anonymous' })
             .then(function (img) {
                 img.set({
                     objectType: 'picture',
                     sourcePath: path,
+                    transparentColor: normalizeHexColor(transparency && transparency.color),
+                    transparentTolerance: numberOr(transparency && transparency.tolerance, defaultTransparentTolerance),
                     originX: 'left',
                     originY: 'top',
                     left: numberOr(left, 100),
@@ -656,6 +943,9 @@
                 });
 
                 setPictureControls(img);
+                if (img.transparentColor) {
+                    applyPictureTransparency(img);
+                }
                 callback(img);
             })
             .catch(function (error) {
@@ -696,7 +986,7 @@
             return;
         }
 
-        createPictureObject(source, 140, 140, undefined, undefined, 0, function (img) {
+        createPictureObject(source, 140, 140, undefined, undefined, 0, null, function (img) {
             canvas.add(img);
             canvas.setActiveObject(img);
             canvas.requestRenderAll();
@@ -828,7 +1118,7 @@
             return;
         }
 
-        const snapshot = JSON.stringify(canvas.toObject(['objectType', 'placeholderIndex', 'fontPath', 'verticalAlign', 'sourcePath', 'lockAspectRatio']));
+        const snapshot = JSON.stringify(canvas.toObject(['objectType', 'placeholderIndex', 'fontPath', 'verticalAlign', 'sourcePath', 'lockAspectRatio', 'transparentColor', 'transparentTolerance']));
         if (history[historyIndex] === snapshot) {
             return;
         }
@@ -868,7 +1158,7 @@
             historyIndex = index;
             updateHistoryButtons();
             recomputePlaceholderCounter();
-            updateTextPanel();
+            updatePropertyPanels();
         });
     }
 
@@ -943,7 +1233,9 @@
                 height,
                 rotation: Math.round(obj.angle || 0),
                 zIndex,
-                path: obj.sourcePath || ''
+                path: obj.sourcePath || '',
+                transparentColor: normalizeHexColor(obj.transparentColor),
+                transparentTolerance: Math.round(numberOr(obj.transparentTolerance, defaultTransparentTolerance))
             };
         }
 
@@ -1025,7 +1317,16 @@
             }
 
             if (item.type === 'picture' && item.path) {
-                createPictureObject(item.path, item.x, item.y, item.width, item.height, item.rotation, resolve);
+                createPictureObject(
+                    item.path,
+                    item.x,
+                    item.y,
+                    item.width,
+                    item.height,
+                    item.rotation,
+                    { color: item.transparentColor, tolerance: item.transparentTolerance },
+                    resolve
+                );
                 return;
             }
 
@@ -1384,9 +1685,10 @@
         canvas.on('object:scaling', handleObjectScaling);
         canvas.on('object:resizing', handleTextResizing);
         canvas.on('object:removed', saveHistory);
-        canvas.on('selection:created', updateTextPanel);
-        canvas.on('selection:updated', updateTextPanel);
-        canvas.on('selection:cleared', updateTextPanel);
+        canvas.on('selection:created', updatePropertyPanels);
+        canvas.on('selection:updated', updatePropertyPanels);
+        canvas.on('selection:cleared', updatePropertyPanels);
+        canvas.on('mouse:down', handleColorPickMouseDown);
 
         const addPlaceholderButton = document.getElementById('is_add_placeholder');
         if (addPlaceholderButton) {
@@ -1433,6 +1735,43 @@
             redoButton.addEventListener('click', redo);
         }
 
+        if (pictureTransparentEnabledInput) {
+            pictureTransparentEnabledInput.addEventListener('change', function () {
+                applyPicturePanelToActive(true);
+            });
+        }
+
+        if (pictureTransparentColorInput) {
+            pictureTransparentColorInput.addEventListener('input', function () {
+                if (pictureTransparentEnabledInput) {
+                    pictureTransparentEnabledInput.checked = true;
+                }
+                applyPicturePanelToActive(false);
+            });
+            pictureTransparentColorInput.addEventListener('change', function () {
+                applyPicturePanelToActive(true);
+            });
+        }
+
+        if (pictureTransparentToleranceInput) {
+            pictureTransparentToleranceInput.addEventListener('input', function () {
+                applyPicturePanelToActive(false);
+            });
+            pictureTransparentToleranceInput.addEventListener('change', function () {
+                applyPicturePanelToActive(true);
+            });
+        }
+
+        if (pictureTransparentPickButton) {
+            pictureTransparentPickButton.addEventListener('click', function () {
+                if (colorPickTarget) {
+                    stopColorPick();
+                } else {
+                    startColorPick();
+                }
+            });
+        }
+
         if (textContentInput) {
             textContentInput.addEventListener('input', function () {
                 const group = getActiveTextGroup();
@@ -1455,7 +1794,11 @@
                 const textbox = getGroupTextbox(group);
                 group.set('fontPath', textFontSelect.value);
                 textbox.set('fontFamily', fontFamilyForOrigin(textFontSelect.value));
+                layoutTextGroup(group);
                 ensureFontLoaded(textFontSelect.value).then(function () {
+                    textbox.initDimensions();
+                    layoutTextGroup(group);
+                    group.set('dirty', true);
                     canvas.requestRenderAll();
                 });
                 canvas.requestRenderAll();
@@ -1561,6 +1904,21 @@
         window.addEventListener('resize', fitCanvasToViewport);
 
         document.addEventListener('keydown', function (event) {
+            const focusedTag = event.target && event.target.tagName;
+            const isFocusInFormControl = focusedTag === 'INPUT' || focusedTag === 'TEXTAREA' || focusedTag === 'SELECT' || (event.target && event.target.isContentEditable);
+
+            if (event.key === 'Escape' && colorPickTarget) {
+                stopColorPick();
+                return;
+            }
+
+            if (arrowKeyDeltas[event.key] && !isFocusInFormControl && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                if (nudgeActiveObject(event.key, event.shiftKey)) {
+                    event.preventDefault();
+                }
+                return;
+            }
+
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
                 event.preventDefault();
                 if (event.shiftKey) {
@@ -1590,7 +1948,8 @@
 
     function initialize() {
         populateFontSelect();
-        updateTextPanel();
+        preloadAllFonts();
+        updatePropertyPanels();
         updateCanvasDimensions();
         applyBackground();
         refreshSavedLayoutsSelect();
