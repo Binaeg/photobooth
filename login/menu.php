@@ -33,6 +33,7 @@ if (!$config['protect']['admin'] || (!$config['protect']['localhost_admin'] && (
     echo getMenuBtn(PathUtility::getPublicPath('admin'), 'admin_panel', $config['icons']['admin']);
     echo getMenuBtn(PathUtility::getPublicPath('test'), 'testMenu', $config['icons']['admin']);
     echo getMenuBtn(PathUtility::getPublicPath('admin/imageSettings'), 'image_settings', 'fa fa-object-group');
+    echo getMenuBtn(PathUtility::getPublicPath('admin/upload') . '#usb_import_section', 'usb_import_title', 'fa-brands fa-usb');
 }
 
 echo getMenuBtn(PathUtility::getPublicPath('gallery'), 'gallery', $config['icons']['gallery']);

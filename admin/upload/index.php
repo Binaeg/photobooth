@@ -98,7 +98,7 @@ if (isset($_POST['submit'])) {
         <div class="w-full max-w-xl my-12 border-b border-solid border-white border-opacity-20">
         </div>
 
-        <div class="w-full max-w-xl rounded-lg p-8 bg-white flex flex-col shadow-xl">
+        <div id="usb_import_section" class="w-full max-w-xl rounded-lg p-8 bg-white flex flex-col shadow-xl scroll-mt-6">
             <div class="w-full flex flex-col items-center justify-center text-2xl font-bold text-brand-1 mb-2">
                 <?= $languageService->translate('usb_import_title') ?>
             </div>
