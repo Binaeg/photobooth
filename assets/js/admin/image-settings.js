@@ -48,6 +48,8 @@
     const textFontSelect = document.getElementById('is_text_font');
     const textSizeInput = document.getElementById('is_text_size');
     const textColorInput = document.getElementById('is_text_color');
+    const textOutlineColorInput = document.getElementById('is_text_outline_color');
+    const textOutlineWidthInput = document.getElementById('is_text_outline_width');
 
     function getAppBasePath() {
         const input = document.getElementById('app_base_path');
@@ -583,7 +585,37 @@
         canvas.requestRenderAll();
     }
 
-    function createTextObject(textValue, left, top, angle, fontSize, color, fontPath, width, boxHeight, textAlign, verticalAlign) {
+    const maxOutlineWidth = 20;
+
+    function normalizeOutlineWidth(value) {
+        const parsed = Math.round(Number(value));
+        return Number.isFinite(parsed) ? Math.min(maxOutlineWidth, Math.max(0, parsed)) : 0;
+    }
+
+    // Outline = stroke painted *behind* the fill, so only the part outside the glyph shows.
+    // Fabric centers the stroke on the glyph edge, hence twice the visible outline width.
+    // The PHP renderer reproduces it by drawing the text in the outline color offset by up
+    // to outlineWidth px in every direction before drawing the fill on top.
+    function applyTextOutline(group) {
+        const textbox = getGroupTextbox(group);
+        if (!textbox) {
+            return;
+        }
+
+        const outlineWidth = normalizeOutlineWidth(group.outlineWidth);
+        const outlineColor = normalizeHexColor(group.outlineColor) || '#000000';
+        textbox.set({
+            stroke: outlineWidth > 0 ? outlineColor : null,
+            strokeWidth: outlineWidth > 0 ? outlineWidth * 2 : 0,
+            paintFirst: 'stroke',
+            strokeLineJoin: 'round',
+            strokeUniform: true,
+            dirty: true
+        });
+        group.set('dirty', true);
+    }
+
+    function createTextObject(textValue, left, top, angle, fontSize, color, fontPath, width, boxHeight, textAlign, verticalAlign, outline) {
         const safeFontSize = numberOr(fontSize, 56);
         const safeWidth = Math.max(40, numberOr(width, 360));
         const safeHeight = Math.max(20, numberOr(boxHeight, Math.round(safeFontSize * 1.8)));
@@ -618,6 +650,8 @@
             objectType: 'text',
             fontPath: safeFontPath,
             verticalAlign: verticalAlign || 'top',
+            outlineColor: normalizeHexColor(outline && outline.color) || '#000000',
+            outlineWidth: normalizeOutlineWidth(outline && outline.width),
             layoutManager: new fabric.LayoutManager(new fabric.FixedLayout()),
             width: safeWidth,
             height: safeHeight,
@@ -628,6 +662,7 @@
             angle: numberOr(angle, 0)
         });
 
+        applyTextOutline(group);
         layoutTextGroup(group);
         setTextControls(group);
         // The object may not be on the canvas yet when the font finishes loading (e.g. while a
@@ -693,6 +728,12 @@
         }
         if (textColorInput) {
             textColorInput.value = textbox.fill || '#111111';
+        }
+        if (textOutlineColorInput) {
+            textOutlineColorInput.value = normalizeHexColor(group.outlineColor) || '#000000';
+        }
+        if (textOutlineWidthInput) {
+            textOutlineWidthInput.value = normalizeOutlineWidth(group.outlineWidth);
         }
         updateAlignButtonsState(textbox.textAlign || 'left', group.verticalAlign || 'top');
     }
@@ -1146,7 +1187,7 @@
             return;
         }
 
-        const snapshot = JSON.stringify(canvas.toObject(['objectType', 'placeholderIndex', 'fontPath', 'verticalAlign', 'sourcePath', 'lockAspectRatio', 'transparentColor', 'transparentTolerance']));
+        const snapshot = JSON.stringify(canvas.toObject(['objectType', 'placeholderIndex', 'fontPath', 'verticalAlign', 'sourcePath', 'lockAspectRatio', 'transparentColor', 'transparentTolerance', 'outlineColor', 'outlineWidth']));
         if (history[historyIndex] === snapshot) {
             return;
         }
@@ -1248,7 +1289,9 @@
                 fontSize: Math.round((textbox && textbox.fontSize) || 56),
                 color: (textbox && textbox.fill) || '#111111',
                 textAlign: (textbox && textbox.textAlign) || 'left',
-                verticalAlign: obj.verticalAlign || 'top'
+                verticalAlign: obj.verticalAlign || 'top',
+                outlineColor: normalizeHexColor(obj.outlineColor) || '#000000',
+                outlineWidth: normalizeOutlineWidth(obj.outlineWidth)
             };
         }
 
@@ -1340,7 +1383,7 @@
             }
 
             if (item.type === 'text') {
-                resolve(createTextObject(item.text, item.x, item.y, item.rotation, item.fontSize, item.color, item.fontPath, item.width, item.height, item.textAlign, item.verticalAlign));
+                resolve(createTextObject(item.text, item.x, item.y, item.rotation, item.fontSize, item.color, item.fontPath, item.width, item.height, item.textAlign, item.verticalAlign, { color: item.outlineColor, width: item.outlineWidth }));
                 return;
             }
 
@@ -1859,6 +1902,30 @@
             });
             textColorInput.addEventListener('change', saveHistory);
         }
+
+        function updateActiveTextOutline() {
+            const group = getActiveTextGroup();
+            if (!group) {
+                return;
+            }
+            group.set({
+                outlineColor: textOutlineColorInput ? textOutlineColorInput.value : '#000000',
+                outlineWidth: normalizeOutlineWidth(textOutlineWidthInput ? textOutlineWidthInput.value : 0)
+            });
+            applyTextOutline(group);
+            canvas.requestRenderAll();
+        }
+
+        [textOutlineColorInput, textOutlineWidthInput].forEach(function (input) {
+            if (!input) {
+                return;
+            }
+            input.addEventListener('input', updateActiveTextOutline);
+            input.addEventListener('change', function () {
+                updateActiveTextOutline();
+                saveHistory();
+            });
+        });
 
         ['left', 'center', 'right'].forEach(function (align) {
             const button = document.getElementById('is_text_align_' + align);

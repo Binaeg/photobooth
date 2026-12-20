@@ -391,6 +391,8 @@ try {
                             'fontSize' => isset($object['fontSize']) ? (int) $object['fontSize'] : (int) $config['textonpicture']['font_size'],
                             'fontColor' => isset($object['color']) ? (string) $object['color'] : $config['textonpicture']['font_color'],
                             'textAlign' => isset($object['textAlign']) ? (string) $object['textAlign'] : 'left',
+                            'outlineColor' => isset($object['outlineColor']) && is_string($object['outlineColor']) ? $object['outlineColor'] : '#000000',
+                            'outlineWidth' => isset($object['outlineWidth']) ? (int) $object['outlineWidth'] : 0,
                             'verticalAlign' => isset($object['verticalAlign']) ? (string) $object['verticalAlign'] : 'top',
                         ]]);
                     }

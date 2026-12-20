@@ -896,6 +896,16 @@ class Image
                 list($r, $g, $b) = $colorComponents;
                 $color = intval(imagecolorallocate($sourceResource, $r, $g, $b));
 
+                $outlineWidth = isset($layer['outlineWidth']) ? max(0, min(20, (int) $layer['outlineWidth'])) : 0;
+                $outlineColor = $color;
+                $outlineOffsets = [];
+                if ($outlineWidth > 0) {
+                    $outlineColorHex = isset($layer['outlineColor']) && is_string($layer['outlineColor']) ? $layer['outlineColor'] : '#000000';
+                    [$or, $og, $ob] = self::getColorComponents($outlineColorHex);
+                    $outlineColor = intval(imagecolorallocate($sourceResource, $or, $og, $ob));
+                    $outlineOffsets = self::getOutlineOffsets($outlineWidth);
+                }
+
                 if (PathUtility::isUrl($fontPathSetting)) {
                     $fontFileData = @file_get_contents($fontPathSetting);
                     if ($fontFileData === false) {
@@ -953,6 +963,12 @@ class Image
                     $lineX = (int) round($boxX + $localX * $cos + $localY * $sin);
                     $lineY = (int) round($boxY - $localX * $sin + $localY * $cos);
 
+                    // GD has no text stroke: stamp the line in the outline color at every offset
+                    // within the outline radius first, then draw the fill on top.
+                    foreach ($outlineOffsets as [$offsetX, $offsetY]) {
+                        imagettftext($sourceResource, $fontSize, $fontRotation, $lineX + $offsetX, $lineY + $offsetY, $outlineColor, $fontPath, $line);
+                    }
+
                     if (!imagettftext($sourceResource, $fontSize, $fontRotation, $lineX, $lineY, $color, $fontPath, $line)) {
                         throw new \Exception('Could not add v2 text line to resource.');
                     }
@@ -976,6 +992,32 @@ class Image
 
             return $sourceResource;
         }
+    }
+
+    /**
+     * Pixel offsets used to fake a text outline of the given radius: points on concentric
+     * rings up to $radius, which covers the disc without drawing the text once per pixel of
+     * its area.
+     *
+     * @return array<int, array{0: int, 1: int}>
+     */
+    private static function getOutlineOffsets(int $radius): array
+    {
+        $offsets = [];
+        // every 2nd ring (always including the outermost) is enough to close the disc, since the
+        // glyph shapes themselves are much thicker than a 1px gap
+        $radii = range($radius, 1, -2);
+        foreach ($radii as $r) {
+            // enough angular steps that neighbouring points on this ring are <= 1px apart
+            $steps = max(8, (int) ceil(2 * M_PI * $r));
+            for ($i = 0; $i < $steps; $i++) {
+                $angle = 2 * M_PI * $i / $steps;
+                $point = [(int) round(cos($angle) * $r), (int) round(sin($angle) * $r)];
+                $offsets[$point[0] . ':' . $point[1]] = $point;
+            }
+        }
+
+        return array_values($offsets);
     }
 
     /**

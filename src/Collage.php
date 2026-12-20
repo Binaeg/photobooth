@@ -459,6 +459,8 @@ class Collage
                             'fontSize' => isset($textObject['fontSize']) ? (int) round((float) $textObject['fontSize']) : $c->textOnCollageFontSize,
                             'fontColor' => isset($textObject['color']) && is_string($textObject['color']) ? $textObject['color'] : $c->textOnCollageFontColor,
                             'textAlign' => isset($textObject['textAlign']) && is_string($textObject['textAlign']) ? $textObject['textAlign'] : 'left',
+                            'outlineColor' => isset($textObject['outlineColor']) && is_string($textObject['outlineColor']) ? $textObject['outlineColor'] : '#000000',
+                            'outlineWidth' => isset($textObject['outlineWidth']) ? (int) $textObject['outlineWidth'] : 0,
                             'verticalAlign' => isset($textObject['verticalAlign']) && is_string($textObject['verticalAlign']) ? $textObject['verticalAlign'] : 'top',
                             'zIndex' => isset($textObject['zIndex']) ? (int) $textObject['zIndex'] : 0,
                         ];

@@ -363,6 +363,14 @@ $availableFontsJson = htmlspecialchars(json_encode($availableFonts, JSON_UNESCAP
                         <input id="is_text_color" type="color" class="w-12 h-10 rounded border border-slate-300 p-1" />
                     </div>
                     <div class="flex flex-col gap-1">
+                        <label class="text-xs font-semibold text-slate-600" for="is_text_outline_width">Umrandung</label>
+                        <div class="flex items-center gap-1">
+                            <input id="is_text_outline_width" type="number" min="0" max="20" value="0" title="Stärke in px (0 = keine)" class="w-16 rounded border border-slate-300 p-2" />
+                            <span class="text-xs text-slate-500">px</span>
+                            <input id="is_text_outline_color" type="color" value="#000000" title="Farbe der Umrandung" class="w-12 h-10 rounded border border-slate-300 p-1" />
+                        </div>
+                    </div>
+                    <div class="flex flex-col gap-1">
                         <span class="text-xs font-semibold text-slate-600">Ausrichtung</span>
                         <div class="flex items-center gap-1">
                             <button id="is_text_align_left" type="button" title="Left" class="w-9 h-9 rounded bg-white border border-slate-300"><i class="fa fa-align-left"></i></button>
